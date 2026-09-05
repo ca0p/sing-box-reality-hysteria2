@@ -121,13 +121,11 @@ install_singbox(){
 		read -p "输入你的选项 (1-2, 默认: 1): " version_choice
 		version_choice=${version_choice:-1}
 		# Set the tag based on user choice
-		if [ "$version_choice" -eq 2 ]; then
-			echo "Installing Alpha version..."
-			latest_version_tag=$(curl -s "https://api.github.com/repos/SagerNet/sing-box/releases" | jq -r '[.[] | select(.prerelease==true)][0].tag_name')
-		else
-			echo "Installing Stable version..."
-			latest_version_tag=$(curl -s "https://api.github.com/repos/SagerNet/sing-box/releases" | jq -r '[.[] | select(.prerelease==false)][0].tag_name')
-		fi
+		# 固定使用 sing-box 1.12.4
+        latest_version_tag="v1.12.4"
+		new_version_tag="$latest_version_tag"
+
+		echo "固定安装 sing-box $latest_version_tag"
 		# No need to fetch the latest version tag again, it's already set based on user choice
 		latest_version=${latest_version_tag#v}  # Remove 'v' prefix from version number
 		echo "Latest version: $latest_version"
