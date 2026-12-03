@@ -230,44 +230,32 @@ modify_port() {
     echo "$modified_port"
 }
 
-# 短链功能（Hysteria2-only 新增）
-# 只用 curl / jq / qrencode，不新增依赖；所有短链生成失败都不退出脚本，只打印原链接或本地文件路径。
-shorten_url() {
-    # 用法：shorten_url "https://..." 或 shorten_url "hysteria2://..."
-    # 成功输出短链（https://...），失败输出空并返回 1
-    local long_url="$1"
-    local encoded="" short=""
-    [ -z "$long_url" ] && return 1
-    command -v curl >/dev/null 2>&1 || return 1
-    command -v jq >/dev/null 2>&1 || return 1
-    encoded=$(printf '%s' "$long_url" | jq -sRr @uri 2>/dev/null)
-    [ -z "$encoded" ] && return 1
-    # 主：is.gd（免 key）
-    short=$(curl -fsSL --max-time 10 "https://is.gd/create.php?format=simple&url=$encoded" 2>/dev/null | tr -d ' \t\r\n')
-    case "$short" in
-        http://*|https://*) printf '%s' "$short"; return 0 ;;
-    esac
-    # 备：tinyurl（免 key）
-    short=$(curl -fsSL --max-time 10 "https://tinyurl.com/api-create.php?url=$encoded" 2>/dev/null | tr -d ' \t\r\n')
-    case "$short" in
-        http://*|https://*) printf '%s' "$short"; return 0 ;;
-    esac
-    return 1
+# 分享链接（参照 NatividadGold/singbox-server-deploy 的 save_share/print_share，HY2-only 改编）
+# 安全：VPS 上不托管任何订阅/配置 URL、不跑 Web 服务；分享链接和客户端配置落地到私密目录 /root/sbox/shares（chmod 700）。
+# 终端只打印：① Hysteria2 标准 URI + 二维码 ② 合并的 Base64 导入串；长配置不打印，只保存到文件，scp 下载。
+# 只用 base64 / qrencode / cat / grep，不依赖任何外部短链或上传服务，所以不会失败。
+SHARE_DIR="/root/sbox/shares"
+
+save_share() {
+    # 用法：save_share <key> <名称> <协议/端口> <链接>
+    # 写到 ${SHARE_DIR}/${key}.txt，第一行 "# 名称 (协议/端口)"，第二行链接
+    mkdir -p "$SHARE_DIR"
+    chmod 700 "$SHARE_DIR" 2>/dev/null || true
+    { echo "# ${2}  (${3})"; echo "$4"; } > "${SHARE_DIR}/${1}.txt"
+    chmod 600 "${SHARE_DIR}/${1}.txt" 2>/dev/null || true
 }
 
-upload_to_0x0() {
-    # 用法：upload_to_0x0 /path/to/file
-    # 成功输出 https://0x0.st/... 短链，失败输出空并返回 1
-    local file="$1"
-    local url=""
-    [ -f "$file" ] && [ -s "$file" ] || return 1
-    command -v curl >/dev/null 2>&1 || return 1
-    url=$(curl -fsSL --max-time 15 -F "file=@$file" https://0x0.st 2>/dev/null | tr -d ' \t\r\n')
-    case "$url" in
-        http://*|https://*) printf '%s' "$url"; return 0 ;;
-    esac
-    return 1
+print_share() {
+    # 用法：print_share <key>；打印分享文件内容 + 该链接的二维码（本地操作，无网络，不会失败）
+    local f="${SHARE_DIR}/${1}.txt" link
+    [ -f "$f" ] || return
+    echo
+    cat "$f"
+    echo
+    link="$(grep -E '^hysteria2://' "$f" | head -1)"
+    command -v qrencode >/dev/null 2>&1 && [ -n "$link" ] && qrencode -t ANSIUTF8 "$link"
 }
+
 
 # client configuration
 show_client_configuration() {
@@ -290,25 +278,23 @@ show_client_configuration() {
           hy2_link="hysteria2://$hy_password@$server_ip:$hy_port?insecure=1&sni=$hy_server_name&mport=${hy_port},${formatted_range}#SING-BOX-HYSTERIA2"
       fi
   fi
-  # 短链：hysteria2:// 链接太长，先给一个短链 + 短链二维码，下面长配置可以不用复制
-  hy2_short_link=$(shorten_url "$hy2_link" || true)
+  # 分享链接 + Base64 导入串（不依赖任何外部短链/上传服务，不会失败）
+  # ① 保存分享链接到私密目录，打印链接 + 二维码；② 打印合并 Base64 导入串，粘贴到客户端作订阅
+  save_share hy2 "Hysteria2" "UDP/$hy_port" "$hy2_link"
   echo ""
   echo ""
-  show_notice "Hysteria2短链"
-  if [ -n "$hy2_short_link" ]; then
-    info "短链如下（直接复制 / 扫码即可）"
-    echo ""
-    echo "$hy2_short_link"
-    echo ""
-    info "短链二维码如下"
-    echo ""
-    qrencode -t UTF8 "$hy2_short_link" || warning "短链二维码生成失败，请直接复制短链"
-  else
-    warning "短链生成失败，请直接复制原链接"
-    echo "$hy2_link"
-  fi
+  show_notice "① Hysteria2 标准导入链接 + 二维码"
+  print_share hy2
   echo ""
-  echo "" 
+  echo ""
+  show_notice "② 合并导入串(Base64) / 订阅导入串"
+  info "粘贴到 Shadowrocket / NekoBox / v2rayN 作订阅（本串只含 Hysteria2 一个节点）"
+  echo ""
+  hy2_share_link="$(grep -E '^hysteria2://' "$SHARE_DIR/hy2.txt" | head -1)"
+  [ -n "$hy2_share_link" ] || hy2_share_link="$hy2_link"
+  printf '%s\n' "$hy2_share_link" | base64 -w 0; echo
+  echo ""
+  echo ""
   show_notice "Hysteria2通用链接 二维码 通用参数" 
   echo ""
   info "通用链接如下"
@@ -333,8 +319,8 @@ show_client_configuration() {
   echo "跳过证书验证（允许不安全）: True"
   echo "------------------------------------"
 
-  show_notice "clash-meta配置参数"
-cat << EOF | tee /root/sbox/clash-meta.yaml
+  # Clash 配置只保存到文件，不在终端打印（太长）；路径在最后的“客户端配置文件”一段里给出
+cat > /root/sbox/clash-meta.yaml << EOF
 
 port: 7890
 allow-lan: true
@@ -404,8 +390,8 @@ rules:
 EOF
   echo ""
   echo ""
-  show_notice "sing-box客户端配置1.8.0及以上"
-cat << EOF | tee /root/sbox/sing-box-client.json
+  # sing-box 客户端配置只保存到文件，不在终端打印（太长）；路径在最后的“客户端配置文件”一段里给出
+cat > /root/sbox/sing-box-client.json << EOF
 {
   "log": {
     "level": "debug",
@@ -716,39 +702,21 @@ EOF
 
   echo ""
   echo ""
-  show_notice "短链汇总（只复制下面几行即可，不用复制上面长配置）"
+  show_notice "③ 客户端配置文件（已生成在 VPS，不在终端打印）"
   echo ""
   mkdir -p /root/sbox 2>/dev/null || true
   printf '%s\n' "$hy2_link" > /root/sbox/subscription.txt
-  sub_link=$(upload_to_0x0 /root/sbox/subscription.txt || true)
-  if [ -n "$sub_link" ]; then
-    info "订阅短链（客户端添加订阅即导入节点）："
-    echo "$sub_link"
-  else
-    warning "订阅短链生成失败，本地订阅文件在：/root/sbox/subscription.txt"
-    info "本地订阅文件：/root/sbox/subscription.txt"
-  fi
+  chmod 600 /root/sbox/clash-meta.yaml /root/sbox/sing-box-client.json /root/sbox/subscription.txt "${SHARE_DIR}/hy2.txt" 2>/dev/null || true
+  info "Clash 配置：/root/sbox/clash-meta.yaml"
+  info "sing-box 配置：/root/sbox/sing-box-client.json"
+  info "订阅文件（仅含 Hysteria2 链接一行）：/root/sbox/subscription.txt"
+  info "分享链接文件：/root/sbox/shares/hy2.txt"
   echo ""
-  clash_link=$(upload_to_0x0 /root/sbox/clash-meta.yaml || true)
-  if [ -n "$clash_link" ]; then
-    info "Clash配置短链："
-    echo "$clash_link"
-  else
-    warning "Clash配置短链生成失败，本地文件在：/root/sbox/clash-meta.yaml"
-  fi
+  info "下载全部：scp -r root@$server_ip:/root/sbox/*.yaml .（或 scp root@$server_ip:/root/sbox/sing-box-client.json .）"
+  info "查看内容：cat /root/sbox/clash-meta.yaml"
+  info "导入：FlClash → 配置 → 从文件导入；sing-box 客户端 Profiles → New Profile → Type Local → 选对应文件"
   echo ""
-  sbox_link=$(upload_to_0x0 /root/sbox/sing-box-client.json || true)
-  if [ -n "$sbox_link" ]; then
-    info "sing-box配置短链："
-    echo "$sbox_link"
-  else
-    warning "sing-box配置短链生成失败，本地文件在：/root/sbox/sing-box-client.json"
-  fi
-  echo ""
-  info "本地文件：/root/sbox/subscription.txt /root/sbox/clash-meta.yaml /root/sbox/sing-box-client.json"
-  if [ -n "$hy2_short_link" ]; then
-    info "Hysteria2短链：$hy2_short_link"
-  fi
+  info "本地文件：/root/sbox/subscription.txt /root/sbox/clash-meta.yaml /root/sbox/sing-box-client.json /root/sbox/shares/hy2.txt"
 }
 
 enable_bbr() {
