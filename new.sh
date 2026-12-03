@@ -230,6 +230,45 @@ modify_port() {
     echo "$modified_port"
 }
 
+# 短链功能（Hysteria2-only 新增）
+# 只用 curl / jq / qrencode，不新增依赖；所有短链生成失败都不退出脚本，只打印原链接或本地文件路径。
+shorten_url() {
+    # 用法：shorten_url "https://..." 或 shorten_url "hysteria2://..."
+    # 成功输出短链（https://...），失败输出空并返回 1
+    local long_url="$1"
+    local encoded="" short=""
+    [ -z "$long_url" ] && return 1
+    command -v curl >/dev/null 2>&1 || return 1
+    command -v jq >/dev/null 2>&1 || return 1
+    encoded=$(printf '%s' "$long_url" | jq -sRr @uri 2>/dev/null)
+    [ -z "$encoded" ] && return 1
+    # 主：is.gd（免 key）
+    short=$(curl -fsSL --max-time 10 "https://is.gd/create.php?format=simple&url=$encoded" 2>/dev/null | tr -d ' \t\r\n')
+    case "$short" in
+        http://*|https://*) printf '%s' "$short"; return 0 ;;
+    esac
+    # 备：tinyurl（免 key）
+    short=$(curl -fsSL --max-time 10 "https://tinyurl.com/api-create.php?url=$encoded" 2>/dev/null | tr -d ' \t\r\n')
+    case "$short" in
+        http://*|https://*) printf '%s' "$short"; return 0 ;;
+    esac
+    return 1
+}
+
+upload_to_0x0() {
+    # 用法：upload_to_0x0 /path/to/file
+    # 成功输出 https://0x0.st/... 短链，失败输出空并返回 1
+    local file="$1"
+    local url=""
+    [ -f "$file" ] && [ -s "$file" ] || return 1
+    command -v curl >/dev/null 2>&1 || return 1
+    url=$(curl -fsSL --max-time 15 -F "file=@$file" https://0x0.st 2>/dev/null | tr -d ' \t\r\n')
+    case "$url" in
+        http://*|https://*) printf '%s' "$url"; return 0 ;;
+    esac
+    return 1
+}
+
 # client configuration
 show_client_configuration() {
   server_ip=$(grep -o "SERVER_IP='[^']*'" /root/sbox/config | awk -F"'" '{print $2}')
@@ -250,6 +289,23 @@ show_client_configuration() {
           formatted_range=$(echo "$hopping_range" | sed 's/:/-/')
           hy2_link="hysteria2://$hy_password@$server_ip:$hy_port?insecure=1&sni=$hy_server_name&mport=${hy_port},${formatted_range}#SING-BOX-HYSTERIA2"
       fi
+  fi
+  # 短链：hysteria2:// 链接太长，先给一个短链 + 短链二维码，下面长配置可以不用复制
+  hy2_short_link=$(shorten_url "$hy2_link" || true)
+  echo ""
+  echo ""
+  show_notice "Hysteria2短链"
+  if [ -n "$hy2_short_link" ]; then
+    info "短链如下（直接复制 / 扫码即可）"
+    echo ""
+    echo "$hy2_short_link"
+    echo ""
+    info "短链二维码如下"
+    echo ""
+    qrencode -t UTF8 "$hy2_short_link" || warning "短链二维码生成失败，请直接复制短链"
+  else
+    warning "短链生成失败，请直接复制原链接"
+    echo "$hy2_link"
   fi
   echo ""
   echo "" 
@@ -278,7 +334,7 @@ show_client_configuration() {
   echo "------------------------------------"
 
   show_notice "clash-meta配置参数"
-cat << EOF
+cat << EOF | tee /root/sbox/clash-meta.yaml
 
 port: 7890
 allow-lan: true
@@ -349,7 +405,7 @@ EOF
   echo ""
   echo ""
   show_notice "sing-box客户端配置1.8.0及以上"
-cat << EOF
+cat << EOF | tee /root/sbox/sing-box-client.json
 {
   "log": {
     "level": "debug",
@@ -658,6 +714,41 @@ cat << EOF
 }
 EOF
 
+  echo ""
+  echo ""
+  show_notice "短链汇总（只复制下面几行即可，不用复制上面长配置）"
+  echo ""
+  mkdir -p /root/sbox 2>/dev/null || true
+  printf '%s\n' "$hy2_link" > /root/sbox/subscription.txt
+  sub_link=$(upload_to_0x0 /root/sbox/subscription.txt || true)
+  if [ -n "$sub_link" ]; then
+    info "订阅短链（客户端添加订阅即导入节点）："
+    echo "$sub_link"
+  else
+    warning "订阅短链生成失败，本地订阅文件在：/root/sbox/subscription.txt"
+    info "本地订阅文件：/root/sbox/subscription.txt"
+  fi
+  echo ""
+  clash_link=$(upload_to_0x0 /root/sbox/clash-meta.yaml || true)
+  if [ -n "$clash_link" ]; then
+    info "Clash配置短链："
+    echo "$clash_link"
+  else
+    warning "Clash配置短链生成失败，本地文件在：/root/sbox/clash-meta.yaml"
+  fi
+  echo ""
+  sbox_link=$(upload_to_0x0 /root/sbox/sing-box-client.json || true)
+  if [ -n "$sbox_link" ]; then
+    info "sing-box配置短链："
+    echo "$sbox_link"
+  else
+    warning "sing-box配置短链生成失败，本地文件在：/root/sbox/sing-box-client.json"
+  fi
+  echo ""
+  info "本地文件：/root/sbox/subscription.txt /root/sbox/clash-meta.yaml /root/sbox/sing-box-client.json"
+  if [ -n "$hy2_short_link" ]; then
+    info "Hysteria2短链：$hy2_short_link"
+  fi
 }
 
 enable_bbr() {
