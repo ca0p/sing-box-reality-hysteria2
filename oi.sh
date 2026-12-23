@@ -2,8 +2,9 @@
 # Hysteria2 一键脚本（适配 sing-box 最新正式版，2026-12-23 核对：正式版 v1.14.10 / 测试版 v1.15.0-beta.4）
 # 安装/更新时自动取 GitHub 最新正式版（可选测试版），API 失败时回退到下面写死的已知正式版，不会卡死。
 # 旧配置（1.12 及以前）会在更新/重载时自动迁移到 1.13/1.14 格式，迁移前备份为 sbconfig_server.json.bak-pre114。
-# 客户端：Windows / 安卓各一份 sing-box JSON + Clash YAML；可复制短导入链为 hysteria2:// 链接 + Base64 订阅串 + 二维码，
-# 不上传任何第三方短链/文件服务（以前外部短链生成失败过），所以不会生成失败，也不会把节点密码交给第三方。
+# 客户端：Windows / 安卓各一份 sing-box JSON + Clash YAML。安卓官方 sing-box (SFA) 不支持 hysteria2:// 节点链接，
+# 只认完整 JSON 的远程配置链接，所以脚本在 VPS 上自带一个带随机 token 的短链服务（systemd），生成 SFA 可直接导入的短链
+# 和 sing-box://import-remote-profile 一键导入链接/二维码；hysteria2:// 链接给 NekoBox/v2rayNG 用。不上传第三方服务。
 
 
 red="\033[31m\033[01m"
@@ -76,7 +77,7 @@ show_status(){
 
 install_pkgs() {
   # Install qrencode, jq, and iptables if not already installed
-  local pkgs=("qrencode" "jq" "iptables" "curl" "openssl")
+  local pkgs=("qrencode" "jq" "iptables" "curl" "openssl" "python3")
   for pkg in "${pkgs[@]}"; do
     if command -v "$pkg" &> /dev/null; then
       hint "$pkg 已经安装"
@@ -379,13 +380,172 @@ print_share() {
     # 用法：print_share <key>；打印分享文件内容 + 该链接的二维码（本地操作，无网络，不会失败）
     local f="${SHARE_DIR}/${1}.txt" link
     [ -f "$f" ] || return
-    echo
-    cat "$f"
-    echo
     link="$(grep -E '^hysteria2://' "$f" | head -1)"
+    echo
+    echo "$link"
+    echo
     command -v qrencode >/dev/null 2>&1 && [ -n "$link" ] && qrencode -t ANSIUTF8 "$link"
 }
 
+
+
+# 安卓官方 sing-box (SFA) 短链服务：
+# SFA 不支持 hysteria2:// 节点链接 / Base64 订阅，只认完整 sing-box JSON 的远程配置 URL，
+# 所以在 VPS 上跑一个极小的 HTTP 服务，只凭 24 位随机 token 路径返回客户端配置。
+# 链接本身就是凭证（里面有节点密码），不要外发；泄露后用菜单 11 重新生成 token，旧链接立即失效。
+# 明文 HTTP：token 足够长防猜测，但链路可被窃听，只在自己网络导入、导入后可关自动更新。
+SHARE_TOKEN_FILE="/root/sbox/share_token"
+SHARE_PORT_FILE="/root/sbox/share_port"
+
+url_host() {
+    case "$1" in
+        *:*) echo "[$1]" ;;
+        *) echo "$1" ;;
+    esac
+}
+
+write_share_server() {
+    cat > /root/sbox/share_server.py <<'PYEOF'
+import hmac
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(sys.argv[1])
+TOKEN_FILE = sys.argv[2]
+CLIENT_DIR = sys.argv[3]
+BIND = sys.argv[4] if len(sys.argv) > 4 else "0.0.0.0"
+FILES = {
+    "": ("android-sing-box.json", "application/json"),
+    "a.json": ("android-sing-box.json", "application/json"),
+    "android.json": ("android-sing-box.json", "application/json"),
+    "w.json": ("windows-sing-box.json", "application/json"),
+    "windows.json": ("windows-sing-box.json", "application/json"),
+    "a.yaml": ("android-clash.yaml", "text/yaml"),
+    "w.yaml": ("windows-clash.yaml", "text/yaml"),
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass  # 路径里有 token，不能写进日志
+
+    def do_GET(self):
+        self.handle_req(head=False)
+
+    def do_HEAD(self):
+        self.handle_req(head=True)
+
+    def handle_req(self, head):
+        try:
+            with open(TOKEN_FILE) as f:
+                token = f.read().strip()
+        except OSError:
+            token = ""
+        path = self.path.split("?", 1)[0].strip("/")
+        parts = path.split("/", 1)
+        name = parts[1] if len(parts) > 1 else ""
+        if not token or not hmac.compare_digest(parts[0], token) or name not in FILES:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        filename, ctype = FILES[name]
+        try:
+            with open(os.path.join(CLIENT_DIR, filename), "rb") as f:
+                data = f.read()
+        except OSError:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if not head:
+            self.wfile.write(data)
+
+
+if ":" in BIND:
+    import socket
+
+    class Server(ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    Server((BIND, PORT), Handler).serve_forever()
+else:
+    ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()
+PYEOF
+    chmod 600 /root/sbox/share_server.py
+}
+
+# 启动/确认短链服务，成功后设置全局 SFA_LINK / SFA_IMPORT_LINK 并返回 0
+ensure_share_server() {
+    local server_ip="$1" client_dir="$2" token="" port="" bind="0.0.0.0" try
+    command -v python3 >/dev/null 2>&1 || { warning "未安装 python3，无法启动安卓短链服务"; return 1; }
+    mkdir -p /root/sbox "$client_dir"
+    if [ ! -s "$SHARE_TOKEN_FILE" ]; then
+        openssl rand -hex 12 > "$SHARE_TOKEN_FILE"
+    fi
+    chmod 600 "$SHARE_TOKEN_FILE"
+    token=$(cat "$SHARE_TOKEN_FILE")
+    case "$server_ip" in *:*) bind="::" ;; esac
+    write_share_server
+    for try in 1 2; do
+        if [ -s "$SHARE_PORT_FILE" ]; then
+            port=$(cat "$SHARE_PORT_FILE")
+        else
+            port=$((RANDOM % 40000 + 20000))
+            echo "$port" > "$SHARE_PORT_FILE"; chmod 600 "$SHARE_PORT_FILE"
+        fi
+        if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+            cat > /etc/systemd/system/sing-box-share.service <<EOF
+[Unit]
+After=network.target
+[Service]
+User=root
+ExecStart=$(command -v python3) /root/sbox/share_server.py $port $SHARE_TOKEN_FILE $client_dir $bind
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+EOF
+            systemctl daemon-reload >/dev/null 2>&1
+            systemctl enable sing-box-share >/dev/null 2>&1
+            systemctl restart sing-box-share >/dev/null 2>&1
+        else
+            [ -f /root/sbox/share_server.pid ] && kill "$(cat /root/sbox/share_server.pid)" 2>/dev/null
+            nohup python3 /root/sbox/share_server.py "$port" "$SHARE_TOKEN_FILE" "$client_dir" "$bind" \
+                >/dev/null 2>&1 &
+            echo $! > /root/sbox/share_server.pid
+        fi
+        local i
+        for i in 1 2 3 4 5; do
+            if curl -fsS --max-time 3 "http://127.0.0.1:$port/$token/a.json" -o /dev/null 2>/dev/null; then
+                SFA_LINK="http://$(url_host "$server_ip"):$port/$token/a.json"
+                SFA_IMPORT_LINK="sing-box://import-remote-profile?url=$(jq -rn --arg v "$SFA_LINK" '$v|@uri')#HY2"
+                printf '%s\n' "$SFA_LINK" > "$SHARE_DIR/sfa.txt"
+                printf '%s\n' "$SFA_IMPORT_LINK" > "$SHARE_DIR/sfa-import.txt"
+                chmod 600 "$SHARE_DIR/sfa.txt" "$SHARE_DIR/sfa-import.txt" 2>/dev/null || true
+                return 0
+            fi
+            sleep 1
+        done
+        # 端口被占等原因：换一个端口再试一次
+        rm -f "$SHARE_PORT_FILE"
+    done
+    warning "安卓短链服务启动失败（本机自检不通过）"
+    return 1
+}
+
+rotate_share_token() {
+    openssl rand -hex 12 > "$SHARE_TOKEN_FILE"
+    chmod 600 "$SHARE_TOKEN_FILE"
+    info "短链 token 已重新生成，旧链接立即失效，下面是新链接："
+    show_client_configuration
+}
 
 # client configuration
 # 生成 Windows / 安卓两套客户端配置（sing-box 1.14 格式 + Clash YAML），
@@ -410,10 +570,13 @@ show_client_configuration() {
           warning "端口跳跃已开启却未找到端口范围，客户端配置只写主端口。"
       fi
   fi
+  local enc_password enc_sni
+  enc_password=$(jq -rn --arg v "$hy_password" '$v|@uri')
+  enc_sni=$(jq -rn --arg v "$hy_server_name" '$v|@uri')
   if [ -n "$formatted_range" ]; then
-      hy2_link="hysteria2://$hy_password@$server_ip:$hy_port?insecure=1&sni=$hy_server_name&mport=${hy_port},${formatted_range}#SING-BOX-HYSTERIA2"
+      hy2_link="hysteria2://$enc_password@$(url_host "$server_ip"):$hy_port?insecure=1&sni=$enc_sni&mport=${hy_port},${formatted_range}#SING-BOX-HYSTERIA2"
   else
-      hy2_link="hysteria2://$hy_password@$server_ip:$hy_port?insecure=1&sni=$hy_server_name#SING-BOX-HYSTERIA2"
+      hy2_link="hysteria2://$enc_password@$(url_host "$server_ip"):$hy_port?insecure=1&sni=$enc_sni#SING-BOX-HYSTERIA2"
   fi
 
   mkdir -p "$client_dir" "$SHARE_DIR"
@@ -422,14 +585,6 @@ show_client_configuration() {
   printf '%s\n' "$hy2_link" > /root/sbox/subscription.txt
   printf '%s\n' "$hy2_link" | base64 -w 0 > /root/sbox/subscription-base64.txt; echo >> /root/sbox/subscription-base64.txt
 
-  echo ""; echo ""
-  show_notice "① 可复制短导入链（Windows / 安卓通用）"
-  print_share hy2
-  echo ""
-  info "Base64 订阅串（粘贴到 v2rayN / NekoBox / Shadowrocket 作订阅导入）:"
-  cat /root/sbox/subscription-base64.txt
-  echo ""
-  info "客户端通用参数: 服务器 $server_ip  端口 $hy_port  SNI $hy_server_name  跳过证书验证 True${formatted_range:+  端口跳跃 $formatted_range}"
 
   # ---- Clash / Mihomo 配置（Windows: Clash Verge；安卓: Clash Meta for Android / FlClash）----
 cat > "$client_dir/windows-clash.yaml" << EOF
@@ -632,7 +787,30 @@ EOF
             /root/sbox/subscription.txt /root/sbox/subscription-base64.txt "$SHARE_DIR/hy2.txt" 2>/dev/null || true
 
   echo ""; echo ""
-  show_notice "② Windows / 安卓配置文件（已生成，可复制命令下载）"
+  show_notice "① 安卓 sing-box (SFA) 专用短链"
+  echo ""
+  if ensure_share_server "$server_ip" "$client_dir"; then
+      info "SFA 远程配置短链（复制这一行）:"
+      echo "$SFA_LINK"
+      echo ""
+      info "导入方法: 打开 SFA → Profiles → 右上角 + → Type 选 Remote → URL 粘贴上面链接 → Create"
+      info "或用 SFA 扫下面二维码（一键导入链接）:"
+      echo "$SFA_IMPORT_LINK"
+      command -v qrencode >/dev/null 2>&1 && qrencode -t ANSIUTF8 "$SFA_IMPORT_LINK"
+      warning "注意: 云服务器安全组/防火墙要放行 TCP $(cat "$SHARE_PORT_FILE") 端口，否则手机拉不到配置。"
+      warning "这条链接等于节点凭证，不要外发；泄露后运行 mianyang 选 11 重新生成，旧链接立即失效。"
+  else
+      warning "短链服务没起来，改用本地文件导入: 把 $client_dir/android-sing-box.json 传到手机，SFA → Profiles → + → Type 选 Local → 导入该文件。"
+  fi
+  echo ""; echo ""
+  show_notice "② 通用节点短链（NekoBox / v2rayNG 用，SFA 不支持这条）"
+  print_share hy2
+  info "Base64 订阅串（v2rayN / NekoBox / Shadowrocket，同样不要贴进 SFA）:"
+  cat /root/sbox/subscription-base64.txt
+  echo ""
+  info "客户端通用参数: 服务器 $server_ip  端口 $hy_port  SNI $hy_server_name  跳过证书验证 True${formatted_range:+  端口跳跃 $formatted_range}"
+  echo ""; echo ""
+  show_notice "③ Windows / 安卓配置文件（已生成，可复制命令下载）"
   echo ""
   if [ -x /root/sbox/sing-box ]; then
       local f
@@ -646,12 +824,12 @@ EOF
       echo ""
   fi
   info "Windows（sing-box for Desktop / v2rayN 贴上面链接；Clash Verge 导入 YAML）:"
-  echo "scp root@$server_ip:$client_dir/windows-sing-box.json ."
-  echo "scp root@$server_ip:$client_dir/windows-clash.yaml ."
+  echo "scp root@$(url_host "$server_ip"):$client_dir/windows-sing-box.json ."
+  echo "scp root@$(url_host "$server_ip"):$client_dir/windows-clash.yaml ."
   echo ""
   info "安卓（SFA 导入 JSON；NekoBox 贴链接/扫码；Clash Meta for Android / FlClash 导入 YAML）:"
-  echo "scp root@$server_ip:$client_dir/android-sing-box.json ."
-  echo "scp root@$server_ip:$client_dir/android-clash.yaml ."
+  echo "scp root@$(url_host "$server_ip"):$client_dir/android-sing-box.json ."
+  echo "scp root@$(url_host "$server_ip"):$client_dir/android-clash.yaml ."
   echo ""
   info "全部文件在 VPS: $client_dir/（另有旧路径 /root/sbox/clash-meta.yaml、/root/sbox/sing-box-client.json）"
 }
@@ -696,7 +874,8 @@ uninstall_singbox() {
     warning "开始卸载..."
     disable_hy2hopping
     systemctl disable --now sing-box > /dev/null 2>&1
-    rm -f /etc/systemd/system/sing-box.service
+    systemctl disable --now sing-box-share > /dev/null 2>&1
+    rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/sing-box-share.service
     rm -f /root/sbox/sbconfig_server.json /root/sbox/sing-box /root/sbox/mianyang.sh
     rm -f /usr/bin/mianyang /root/sbox/self-cert/private.key /root/sbox/self-cert/cert.pem /root/sbox/config
     rm -rf /root/sbox/self-cert/ /root/sbox/
@@ -1548,10 +1727,11 @@ if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && [ -
     echo ""
     info "9.  落地机任意门解锁（本机做解锁机）"
     info "10. 落地机ss解锁（本机做解锁机）"
+    info "11. 重新生成安卓短链（旧链接失效）"
     echo ""
     hint "========================="
     echo ""
-    read -p "请输入对应数字 (0-10): " choice
+    read -p "请输入对应数字 (0-11): " choice
 
     case $choice in
       1)
@@ -1593,6 +1773,10 @@ if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && [ -
           ;;
       10) 
           process_ssko
+          exit 0
+          ;;
+      11)
+          rotate_share_token
           exit 0
           ;;
       0)
@@ -1723,4 +1907,3 @@ if /root/sbox/sing-box check -c /root/sbox/sbconfig_server.json; then
 else
     error "配置文件检查失败，启动失败!"
 fi
-
