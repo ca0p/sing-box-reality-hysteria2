@@ -280,12 +280,12 @@ restart_singbox_with_rollback() {
 
 
 install_shortcut() {
-  cat > /root/sbox/capper.sh << EOF
+  cat > /root/sbox/mianyang.sh << EOF
 #!/usr/bin/env bash
 bash <(curl -fsSL https://github.com/ca0p/sing-box-reality-hysteria2/raw/main/new.sh) \$1
 EOF
-  chmod +x /root/sbox/capper.sh
-  ln -sf /root/sbox/capper.sh /usr/bin/capper
+  chmod +x /root/sbox/mianyang.sh
+  ln -sf /root/sbox/mianyang.sh /usr/bin/mianyang
 }
 
 reload_singbox() {
@@ -880,8 +880,12 @@ EOF
       echo ""
       info "导入方法: 打开 SFA/SFI → Profiles → 右上角 + → Type 选 Remote → URL 粘贴对应链接 → Create"
       # 安卓/iOS 共用一个二维码，内容是一键导入链接（纯 http 短链扫码会被 SFA 判无效，短链只用于手动粘贴）；-l L 让格子更稀。
-      info "安卓 / iOS 共用二维码（SFA / SFI 都扫这一个）:"
-      command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$SFA_IMPORT_LINK"
+      info "安卓 sing-box (SFA) 二维码（iOS SFI 也扫这一个）:"
+      if command -v qrencode >/dev/null 2>&1; then
+          qrencode -l L -m 2 -t ANSIUTF8 "$SFA_IMPORT_LINK"
+      else
+          warning "未安装 qrencode，二维码无法显示，请先安装: apt install -y qrencode"
+      fi
       info "一键导入链接（点开用，不用扫码）: $SFA_IMPORT_LINK"
       echo ""
       info "图片二维码（推荐，扫不准终端码就用这个）:"
@@ -899,7 +903,7 @@ EOF
       info "Windows Clash 配置二维码（$WCLASH_LINK）:"
       command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$WCLASH_LINK"
       warning "注意: 云服务器安全组/防火墙要放行 TCP $(cat "$SHARE_PORT_FILE") 端口，否则手机拉不到配置。"
-      warning "这条链接等于节点凭证，不要外发；泄露后运行 capper 选 11 重新生成，旧链接立即失效。"
+      warning "这条链接等于节点凭证，不要外发；泄露后运行 mianyang 选 11 重新生成，旧链接立即失效。"
   else
       warning "短链服务没起来，改用本地文件导入: 把 $client_dir/android-sing-box.json 传到手机，SFA → Profiles → + → Type 选 Local → 导入该文件。"
   fi
@@ -959,7 +963,7 @@ enable_bbr() {
     fi
     mkdir -p /etc/sysctl.d
     cat > "$conf" <<EOF
-# sing-box / Hysteria2 网络调优（capper 菜单 5 生成，删除本文件并重启可还原）
+# sing-box / Hysteria2 网络调优（mianyang 菜单 5 生成，删除本文件并重启可还原）
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 # UDP 缓冲：HY2/QUIC 高带宽长距离必需（quic-go 至少需要约 7.5MiB），默认太小会丢包限速
@@ -1040,7 +1044,7 @@ install_bbrv3() {
     read -p "确认已打快照并继续安装 BBRv3 内核？输入 yes 继续: " confirm
     [ "$confirm" = "yes" ] || { info "已取消"; return; }
     bash <(curl -fsSL https://raw.githubusercontent.com/byJoey/Actions-bbr-v3/main/install.sh)
-    info "安装流程结束。若已换核，请重启 VPS 后运行 capper 菜单 5 查看状态确认 BBR 生效。"
+    info "安装流程结束。若已换核，请重启 VPS 后运行 mianyang 菜单 5 查看状态确认 BBR 生效。"
 }
 
 net_tuning_menu() {
@@ -1103,8 +1107,8 @@ uninstall_singbox() {
     systemctl disable --now sing-box > /dev/null 2>&1
     systemctl disable --now sing-box-share > /dev/null 2>&1
     rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/sing-box-share.service
-    rm -f /root/sbox/sbconfig_server.json /root/sbox/sing-box /root/sbox/capper.sh
-    rm -f /usr/bin/capper /usr/bin/mianyang /root/sbox/self-cert/private.key /root/sbox/self-cert/cert.pem /root/sbox/config
+    rm -f /root/sbox/sbconfig_server.json /root/sbox/sing-box /root/sbox/mianyang.sh
+    rm -f /usr/bin/mianyang /usr/bin/mianyang /root/sbox/self-cert/private.key /root/sbox/self-cert/cert.pem /root/sbox/config
     rm -rf /root/sbox/self-cert/ /root/sbox/
     warning "卸载完成"
 }
@@ -1934,7 +1938,7 @@ echo ""
 echo ""
 install_pkgs
 # Check if reality.json, sing-box, and sing-box.service already exist
-if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && { [ -f "/root/sbox/capper.sh" ] || [ -f "/root/sbox/mianyang.sh" ]; } && [ -f "/root/sbox/sing-box" ] && [ -f "/etc/systemd/system/sing-box.service" ]; then
+if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && [ -f "/root/sbox/mianyang.sh" ] && [ -f "/root/sbox/sing-box" ] && [ -f "/etc/systemd/system/sing-box.service" ]; then
     install_shortcut
     echo ""
     warning "sing-box Hysteria2 已安装"
@@ -1984,7 +1988,7 @@ if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && { [
           ;;
       5)
           net_tuning_menu
-          capper
+          mianyang
           exit 0
           ;;
       6)
@@ -2149,7 +2153,7 @@ if /root/sbox/sing-box check -c /root/sbox/sbconfig_server.json; then
     install_shortcut
     enable_bbr
     show_client_configuration
-    warning "输入capper,即可打开面板"
+    warning "输入mianyang,即可打开面板"
 else
     error "配置文件检查失败，启动失败!"
 fi
