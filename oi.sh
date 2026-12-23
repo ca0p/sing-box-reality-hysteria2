@@ -876,15 +876,12 @@ EOF
       echo ""
       info "导入方法: 打开 SFA/SFI → Profiles → 右上角 + → Type 选 Remote → URL 粘贴对应链接 → Create"
       # 二维码内容用纯 http 短链（实测 SFA 可扫，一键导入链接版反而无效）；-l L 让格子更稀、更好扫。
-      info "安卓二维码（SFA 扫这个）:"
+      info "安卓 / iOS 共用二维码（SFA / SFI 都扫这一个）:"
       command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$SFA_LINK"
-      info "iOS 二维码（SFI 扫这个）:"
-      command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$IOS_LINK"
       info "一键导入链接（点开用，不用扫码）: $SFA_IMPORT_LINK"
       echo ""
       info "图片二维码（推荐，扫不准终端码就用这个）:"
-      info "安卓: 在电脑浏览器打开 $SFA_QR_LINK 放大后用 SFA 扫"
-      info "iOS: 在电脑浏览器打开 $IOS_QR_LINK 放大后用 SFI 扫"
+      info "安卓/iOS共用: 在电脑浏览器打开 $SFA_QR_LINK 放大后用 SFA/SFI 扫"
       warning "注意: 云服务器安全组/防火墙要放行 TCP $(cat "$SHARE_PORT_FILE") 端口，否则手机拉不到配置。"
       warning "这条链接等于节点凭证，不要外发；泄露后运行 mianyang 选 11 重新生成，旧链接立即失效。"
   else
