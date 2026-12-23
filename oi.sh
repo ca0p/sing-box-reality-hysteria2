@@ -1,4 +1,4 @@
-#!/bin/ba
+#!/bin/bash
 # Hysteria2 一键脚本（适配 sing-box 最新正式版，2026-12-23 核对：正式版 v1.14.10 / 测试版 v1.15.0-beta.4）
 # 安装/更新时自动取 GitHub 最新正式版（可选测试版），API 失败时回退到下面写死的已知正式版，不会卡死。
 # 旧配置（1.12 及以前）会在更新/重载时自动迁移到 1.13/1.14 格式，迁移前备份为 sbconfig_server.json.bak-pre114。
@@ -905,7 +905,18 @@ EOF
       warning "注意: 云服务器安全组/防火墙要放行 TCP $(cat "$SHARE_PORT_FILE") 端口，否则手机拉不到配置。"
       warning "这条链接等于节点凭证，不要外发；泄露后运行 mianyang 选 11 重新生成，旧链接立即失效。"
   else
-      warning "短链服务没起来，改用本地文件导入: 把 $client_dir/android-sing-box.json 传到手机，SFA → Profiles → + → Type 选 Local → 导入该文件。"
+      warning "短链服务没起来（原因看上面），二维码照常显示，服务恢复后即可扫码导入。"
+      local fb_token fb_port fb_link fb_import
+      fb_token=$(cat "$SHARE_TOKEN_FILE" 2>/dev/null); fb_port=$(cat "$SHARE_PORT_FILE" 2>/dev/null)
+      if [ -n "$fb_token" ] && [ -n "$fb_port" ]; then
+          fb_link="http://$(url_host "$server_ip"):$fb_port/$fb_token/a.json"
+          fb_import="sing-box://import-remote-profile?url=$(jq -rn --arg v "$fb_link" '$v|@uri')#HY2"
+          info "安卓 sing-box (SFA) 二维码（iOS SFI 也扫这一个）:"
+          command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$fb_import"
+          info "安卓短链: $fb_link"
+      fi
+      warning "也可改用本地文件导入: 把 $client_dir/android-sing-box.json 传到手机，SFA → Profiles → + → Type 选 Local → 导入该文件。"
+      warning "排查短链服务: systemctl status sing-box-share --no-pager; journalctl -u sing-box-share -n 20 --no-pager"
   fi
   echo ""; echo ""
   show_notice "② 通用节点短链（NekoBox / v2rayNG 扫这个码，SFA/SFI 不要扫）"
