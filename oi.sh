@@ -280,12 +280,12 @@ restart_singbox_with_rollback() {
 
 
 install_shortcut() {
-  cat > /root/sbox/mianyang.sh << EOF
+  cat > /root/sbox/capper.sh << EOF
 #!/usr/bin/env bash
 bash <(curl -fsSL https://github.com/ca0p/sing-box-reality-hysteria2/raw/main/new.sh) \$1
 EOF
-  chmod +x /root/sbox/mianyang.sh
-  ln -sf /root/sbox/mianyang.sh /usr/bin/mianyang
+  chmod +x /root/sbox/capper.sh
+  ln -sf /root/sbox/capper.sh /usr/bin/capper
 }
 
 reload_singbox() {
@@ -534,6 +534,10 @@ EOF
                 SFA_LINK="http://$(url_host "$server_ip"):$port/$token/a.json"
                 SFA_IMPORT_LINK="sing-box://import-remote-profile?url=$(jq -rn --arg v "$SFA_LINK" '$v|@uri')#HY2"
                 IOS_LINK="http://$(url_host "$server_ip"):$port/$token/i.json"
+                WIN_LINK="http://$(url_host "$server_ip"):$port/$token/w.json"
+                ACLASH_LINK="http://$(url_host "$server_ip"):$port/$token/a.yaml"
+                ICLASH_LINK="http://$(url_host "$server_ip"):$port/$token/i.yaml"
+                WCLASH_LINK="http://$(url_host "$server_ip"):$port/$token/w.yaml"
                 IOS_IMPORT_LINK="sing-box://import-remote-profile?url=$(jq -rn --arg v "$IOS_LINK" '$v|@uri')#HY2"
                 printf '%s\n' "$SFA_LINK" > "$SHARE_DIR/sfa.txt"
                 printf '%s\n' "$SFA_IMPORT_LINK" > "$SHARE_DIR/sfa-import.txt"
@@ -882,8 +886,20 @@ EOF
       echo ""
       info "图片二维码（推荐，扫不准终端码就用这个）:"
       info "安卓/iOS共用: 在电脑浏览器打开 $SFA_QR_LINK 放大后用 SFA/SFI 扫"
+      echo ""
+      info "全部配置二维码（按需扫）:"
+      info "iOS SFI 专用二维码:"
+      command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$IOS_IMPORT_LINK"
+      info "Windows sing-box 配置二维码（$WIN_LINK）:"
+      command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$WIN_LINK"
+      info "安卓 Clash 配置二维码（$ACLASH_LINK）:"
+      command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$ACLASH_LINK"
+      info "iOS Clash/Stash 配置二维码（$ICLASH_LINK）:"
+      command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$ICLASH_LINK"
+      info "Windows Clash 配置二维码（$WCLASH_LINK）:"
+      command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$WCLASH_LINK"
       warning "注意: 云服务器安全组/防火墙要放行 TCP $(cat "$SHARE_PORT_FILE") 端口，否则手机拉不到配置。"
-      warning "这条链接等于节点凭证，不要外发；泄露后运行 mianyang 选 11 重新生成，旧链接立即失效。"
+      warning "这条链接等于节点凭证，不要外发；泄露后运行 capper 选 11 重新生成，旧链接立即失效。"
   else
       warning "短链服务没起来，改用本地文件导入: 把 $client_dir/android-sing-box.json 传到手机，SFA → Profiles → + → Type 选 Local → 导入该文件。"
   fi
@@ -937,13 +953,13 @@ enable_bbr() {
     local mem_kb buf=33554432 rmem_def=1048576
     mem_kb=$(awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null)
     if [ -n "$mem_kb" ] && [ "$mem_kb" -lt 1048576 ]; then
-        buf=8388608; rmem_def=262144   # 1G 以下小内存：8MB 上限够 quic-go 用，不挤占内存
+        buf=16777216; rmem_def=262144   # 512M-1G 小内存：16MB 上限（2026 共识档位，覆盖 200Mbps/500ms BDP，不预分配不挤内存）
     elif [ -n "$mem_kb" ] && [ "$mem_kb" -lt 2097152 ]; then
         buf=16777216
     fi
     mkdir -p /etc/sysctl.d
     cat > "$conf" <<EOF
-# sing-box / Hysteria2 网络调优（mianyang 菜单 5 生成，删除本文件并重启可还原）
+# sing-box / Hysteria2 网络调优（capper 菜单 5 生成，删除本文件并重启可还原）
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 # UDP 缓冲：HY2/QUIC 高带宽长距离必需（quic-go 至少需要约 7.5MiB），默认太小会丢包限速
@@ -954,20 +970,27 @@ net.core.wmem_default = $rmem_def
 net.ipv4.udp_rmem_min = 8192
 net.ipv4.udp_wmem_min = 8192
 net.core.netdev_max_backlog = 16384
-net.core.somaxconn = 4096
+net.core.somaxconn = 8192
+net.ipv4.tcp_max_syn_backlog = 8192
+net.ipv4.tcp_syncookies = 1
+net.ipv4.tcp_window_scaling = 1
 # TCP 缓冲自动调优范围（亚太长链路常用值，参考 byJoey/Actions-bbr-v3）
-net.ipv4.tcp_rmem = 4096 131072 $buf
-net.ipv4.tcp_wmem = 4096 16384 12582912
+net.ipv4.tcp_rmem = 4096 87380 $buf
+net.ipv4.tcp_wmem = 4096 65536 $buf
 net.ipv4.tcp_limit_output_bytes = 4194304
 # TCP Fast Open 在部分国内运营商路径会被丢 SYN+data 包反而加延迟，明确关闭
 net.ipv4.tcp_fastopen = 0
 net.ipv4.tcp_mtu_probing = 1
 net.ipv4.tcp_slow_start_after_idle = 0
-net.ipv4.tcp_notsent_lowat = 16384
+net.ipv4.tcp_notsent_lowat = 131072
 net.ipv4.tcp_fin_timeout = 15
 net.ipv4.tcp_tw_reuse = 1
 net.ipv4.ip_local_port_range = 1024 65535
+net.ipv4.tcp_keepalive_time = 600
+net.ipv4.tcp_keepalive_intvl = 30
+net.ipv4.tcp_keepalive_probes = 5
 fs.file-max = 1048576
+vm.swappiness = 10
 EOF
     if sysctl -p "$conf" >/dev/null 2>&1; then
         info "调优已生效并持久化到 $conf（重启不丢）"
@@ -1017,7 +1040,7 @@ install_bbrv3() {
     read -p "确认已打快照并继续安装 BBRv3 内核？输入 yes 继续: " confirm
     [ "$confirm" = "yes" ] || { info "已取消"; return; }
     bash <(curl -fsSL https://raw.githubusercontent.com/byJoey/Actions-bbr-v3/main/install.sh)
-    info "安装流程结束。若已换核，请重启 VPS 后运行 mianyang 菜单 5 查看状态确认 BBR 生效。"
+    info "安装流程结束。若已换核，请重启 VPS 后运行 capper 菜单 5 查看状态确认 BBR 生效。"
 }
 
 net_tuning_menu() {
@@ -1080,8 +1103,8 @@ uninstall_singbox() {
     systemctl disable --now sing-box > /dev/null 2>&1
     systemctl disable --now sing-box-share > /dev/null 2>&1
     rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/sing-box-share.service
-    rm -f /root/sbox/sbconfig_server.json /root/sbox/sing-box /root/sbox/mianyang.sh
-    rm -f /usr/bin/mianyang /root/sbox/self-cert/private.key /root/sbox/self-cert/cert.pem /root/sbox/config
+    rm -f /root/sbox/sbconfig_server.json /root/sbox/sing-box /root/sbox/capper.sh
+    rm -f /usr/bin/capper /usr/bin/mianyang /root/sbox/self-cert/private.key /root/sbox/self-cert/cert.pem /root/sbox/config
     rm -rf /root/sbox/self-cert/ /root/sbox/
     warning "卸载完成"
 }
@@ -1911,7 +1934,8 @@ echo ""
 echo ""
 install_pkgs
 # Check if reality.json, sing-box, and sing-box.service already exist
-if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && [ -f "/root/sbox/mianyang.sh" ] && [ -f "/usr/bin/mianyang" ] && [ -f "/root/sbox/sing-box" ] && [ -f "/etc/systemd/system/sing-box.service" ]; then
+if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && { [ -f "/root/sbox/capper.sh" ] || [ -f "/root/sbox/mianyang.sh" ]; } && [ -f "/root/sbox/sing-box" ] && [ -f "/etc/systemd/system/sing-box.service" ]; then
+    install_shortcut
     echo ""
     warning "sing-box Hysteria2 已安装"
     show_status
@@ -1960,7 +1984,7 @@ if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && [ -
           ;;
       5)
           net_tuning_menu
-          mianyang
+          capper
           exit 0
           ;;
       6)
@@ -2125,7 +2149,7 @@ if /root/sbox/sing-box check -c /root/sbox/sbconfig_server.json; then
     install_shortcut
     enable_bbr
     show_client_configuration
-    warning "输入mianyang,即可打开菜单"
+    warning "输入capper,即可打开面板"
 else
     error "配置文件检查失败，启动失败!"
 fi
