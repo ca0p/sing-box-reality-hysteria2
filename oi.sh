@@ -1108,7 +1108,7 @@ uninstall_singbox() {
     systemctl disable --now sing-box-share > /dev/null 2>&1
     rm -f /etc/systemd/system/sing-box.service /etc/systemd/system/sing-box-share.service
     rm -f /root/sbox/sbconfig_server.json /root/sbox/sing-box /root/sbox/mianyang.sh
-    rm -f /usr/bin/mianyang /usr/bin/mianyang /root/sbox/self-cert/private.key /root/sbox/self-cert/cert.pem /root/sbox/config
+    rm -f /usr/bin/mianyang /root/sbox/self-cert/private.key /root/sbox/self-cert/cert.pem /root/sbox/config
     rm -rf /root/sbox/self-cert/ /root/sbox/
     warning "卸载完成"
 }
