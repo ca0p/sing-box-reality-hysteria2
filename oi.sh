@@ -556,7 +556,8 @@ set_client_bandwidth() {
     cur_up=$(grep '^HY_UP_MBPS=' /root/sbox/config 2>/dev/null | cut -d'=' -f2); cur_up=${cur_up:-100}
     cur_down=$(grep '^HY_DOWN_MBPS=' /root/sbox/config 2>/dev/null | cut -d'=' -f2); cur_down=${cur_down:-100}
     info "当前客户端带宽: 下行 ${cur_down} Mbps / 上行 ${cur_up} Mbps"
-    info "填 min(家里宽带, VPS 带宽) 的实际值，不要虚报；不确定先填小一点测速对比。"
+    info "填 min(家里宽带, VPS 带宽) 的实际值。想跑满测速可填实际值的 120% 冲刺，"
+    info "但长期虚报太多会丢包卡顿；日常用填实际值。先用菜单 13 测服务器真实带宽。"
     read -p "下行 Mbps (回车保持 ${cur_down}): " new_down
     read -p "上行 Mbps (回车保持 ${cur_up}): " new_up
     new_down=${new_down:-$cur_down}; new_up=${new_up:-$cur_up}
@@ -574,6 +575,26 @@ set_client_bandwidth() {
     fi
     info "已设置下行 ${new_down} / 上行 ${new_up} Mbps，重新生成客户端配置（SFA 里刷新一下远程配置）:"
     show_client_configuration
+}
+
+# 服务器带宽测速：先确认 VPS 本身能跑多少，客户端再怎么调也超不过这个数
+server_speedtest() {
+    info "CPU: $(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2 | sed 's/^ //') / $(nproc) 核"
+    info "内存: $(free -h 2>/dev/null | awk '/Mem:/{print $2}')  拥塞控制: $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)"
+    info "正在测服务器下载带宽（约 20 秒）..."
+    local url speed
+    for url in "https://speed.hetzner.de/100MB.bin" "http://cachefly.cachefly.net/100mb.test"; do
+        speed=$(curl -o /dev/null -s --max-time 25 -w '%{speed_download}' "$url" 2>/dev/null)
+        if [ -n "$speed" ] && [ "${speed%.*}" -gt 0 ] 2>/dev/null; then
+            awk -v s="$speed" -v u="$url" 'BEGIN{printf "  %s : %.0f Mbps (%.1f MB/s)\n", u, s*8/1000000, s/1000000}'
+        else
+            warning "  $url 测速失败（网络不通或超时）"
+        fi
+    done
+    info "判断瓶颈: 客户端测速上限 = min(服务器带宽, 家里宽带, 线路质量)。"
+    info "服务器测速本身就低 -> VPS 带宽/线路问题，调参无解，换机型或线路。"
+    info "服务器测速高、客户端低 -> 菜单 12 带宽填实际值(测速冲刺填120%)、菜单 7 开端口跳跃绕 UDP 限速、避开晚高峰对比。"
+    info "测速时在服务器另开窗口跑 top，sing-box 单核占满 100% 说明 CPU 是瓶颈。"
 }
 
 rotate_share_token() {
@@ -696,7 +717,7 @@ EOF
   # ---- sing-box 客户端配置（1.14 格式；Windows 版为基准，安卓版由 jq 派生）----
 cat > "$client_dir/windows-sing-box.json" << EOF
 {
-  "log": { "level": "info", "timestamp": true },
+  "log": { "level": "warn", "timestamp": true },
   "http_clients": [
     { "tag": "direct-http", "detour": "direct" }
   ],
@@ -891,9 +912,124 @@ EOF
   info "全部文件在 VPS: $client_dir/（另有旧路径 /root/sbox/clash-meta.yaml、/root/sbox/sing-box-client.json）"
 }
 
+# 网络调优 + BBR（内置实现，不再拉第三方 bbr.sh；那个脚本会换内核/重启，风险大且已过时）
+# 说清作用边界：BBR 只加速 TCP（网页、下载、规则集拉取等），HY2 是 UDP/QUIC，不直接受益；
+# 对 HY2 真正有用的是下面放大的 UDP 收发缓冲（默认太小会丢包限速）+ 客户端带宽声明（菜单 12）。
 enable_bbr() {
-    bash <(curl -L -s https://raw.githubusercontent.com/teddysun/across/master/bbr.sh)
+    local conf="/etc/sysctl.d/99-sing-box-tuning.conf"
+    info "当前拥塞控制: $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null) / 队列: $(sysctl -n net.core.default_qdisc 2>/dev/null)"
+    modprobe tcp_bbr 2>/dev/null || true
+    if ! sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | grep -qw bbr; then
+        warning "当前内核不支持 BBR（需要内核 >= 4.9 且带 tcp_bbr 模块），跳过 BBR，只写其余调优。"
+    fi
+    # 缓冲上限按内存封顶：小内存 VPS 开太大反而 OOM（参考 MoaV 的做法）
+    local mem_kb buf=33554432 rmem_def=1048576
+    mem_kb=$(awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null)
+    if [ -n "$mem_kb" ] && [ "$mem_kb" -lt 1048576 ]; then
+        buf=8388608; rmem_def=262144   # 1G 以下小内存：8MB 上限够 quic-go 用，不挤占内存
+    elif [ -n "$mem_kb" ] && [ "$mem_kb" -lt 2097152 ]; then
+        buf=16777216
+    fi
+    mkdir -p /etc/sysctl.d
+    cat > "$conf" <<EOF
+# sing-box / Hysteria2 网络调优（mianyang 菜单 5 生成，删除本文件并重启可还原）
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+# UDP 缓冲：HY2/QUIC 高带宽长距离必需（quic-go 至少需要约 7.5MiB），默认太小会丢包限速
+net.core.rmem_max = $buf
+net.core.wmem_max = $buf
+net.core.rmem_default = $rmem_def
+net.core.wmem_default = $rmem_def
+net.ipv4.udp_rmem_min = 8192
+net.ipv4.udp_wmem_min = 8192
+net.core.netdev_max_backlog = 16384
+net.core.somaxconn = 4096
+# TCP 缓冲自动调优范围（亚太长链路常用值，参考 byJoey/Actions-bbr-v3）
+net.ipv4.tcp_rmem = 4096 131072 $buf
+net.ipv4.tcp_wmem = 4096 16384 12582912
+net.ipv4.tcp_limit_output_bytes = 4194304
+# TCP Fast Open 在部分国内运营商路径会被丢 SYN+data 包反而加延迟，明确关闭
+net.ipv4.tcp_fastopen = 0
+net.ipv4.tcp_mtu_probing = 1
+net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_notsent_lowat = 16384
+net.ipv4.tcp_fin_timeout = 15
+net.ipv4.tcp_tw_reuse = 1
+net.ipv4.ip_local_port_range = 1024 65535
+fs.file-max = 1048576
+EOF
+    if sysctl -p "$conf" >/dev/null 2>&1; then
+        info "调优已生效并持久化到 $conf（重启不丢）"
+    else
+        # 个别参数在容器/LXC 里只读，逐条应用能写的
+        warning "部分参数无法写入（容器/LXC 常见），逐条应用其余参数:"
+        grep -v '^#' "$conf" | grep '=' | while IFS='=' read -r k v; do
+            k=$(echo "$k" | tr -d ' '); v=$(echo "$v" | sed 's/^ *//')
+            sysctl -w "$k=$v" >/dev/null 2>&1 || echo "  跳过只读参数: $k"
+        done
+    fi
+    local dev
+    dev=$(ip route show default 2>/dev/null | awk '/default/{print $5; exit}')
+    if [ -n "$dev" ] && command -v tc >/dev/null 2>&1; then
+        tc qdisc replace dev "$dev" root fq 2>/dev/null \
+            && info "出口网卡 $dev 队列已立即切换为 fq" \
+            || warning "出口网卡 $dev 队列切换失败，重启后由 sysctl 生效"
+    fi
     echo ""
+    info "调优后: 拥塞控制=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null) 队列=$(sysctl -n net.core.default_qdisc 2>/dev/null) rmem_max=$(sysctl -n net.core.rmem_max 2>/dev/null) wmem_max=$(sysctl -n net.core.wmem_max 2>/dev/null)"
+    # 小内存机器：给 sing-box 服务加 Go 内存上限防 OOM（已装机器也补上）
+    if [ -f /etc/systemd/system/sing-box.service ] && ! grep -q GOMEMLIMIT /etc/systemd/system/sing-box.service; then
+        sed -i '/^\[Service\]/a Environment=GOMEMLIMIT=384MiB\nEnvironment=GOGC=50' /etc/systemd/system/sing-box.service
+        systemctl daemon-reload 2>/dev/null
+        systemctl restart sing-box 2>/dev/null && info "已给 sing-box 加内存上限并重启服务（0.5G 机器防 OOM）"
+    fi
+    info "提醒: BBR 加速 TCP；HY2 测速慢优先调菜单 12 的客户端带宽，其次开菜单 7 端口跳跃。"
+}
+
+# 最新 BBR 是 BBRv3，至今未合入 Linux 主线，必须换打过补丁的内核（换核+重启）。
+# 用 GitHub 上持续维护的 byJoey/Actions-bbr-v3（Debian/Ubuntu，x86_64/arm64）。
+install_bbrv3() {
+    local virt distro confirm
+    virt=$(systemd-detect-virt 2>/dev/null || echo unknown)
+    case "$virt" in
+        lxc|openvz|docker|podman)
+            error "当前是 $virt 容器型 VPS，共享宿主机内核，无法换内核装 BBRv3。用菜单 5 的内置调优即可。"
+            ;;
+    esac
+    distro=$(grep -oP '^ID=\K.*' /etc/os-release 2>/dev/null | tr -d '"')
+    case "$distro" in
+        debian|ubuntu) ;;
+        *) error "BBRv3 一键内核只支持 Debian/Ubuntu，当前系统: ${distro:-未知}。其他系统可用 CloudPassenger/Cloud-Kernel-BBRv3 自行安装。" ;;
+    esac
+    warning "换内核有风险：装完必须重启，极少数机器可能起不来。强烈建议先在云厂商后台打快照。"
+    warning "BBRv3 加速的是 TCP；HY2 是 UDP，不会因为换核直接变快。"
+    read -p "确认已打快照并继续安装 BBRv3 内核？输入 yes 继续: " confirm
+    [ "$confirm" = "yes" ] || { info "已取消"; return; }
+    bash <(curl -fsSL https://raw.githubusercontent.com/byJoey/Actions-bbr-v3/main/install.sh)
+    info "安装流程结束。若已换核，请重启 VPS 后运行 mianyang 菜单 5 查看状态确认 BBR 生效。"
+}
+
+net_tuning_menu() {
+    echo ""
+    info "1. 内置调优+BBR（当前内核，立即生效，不重启）"
+    info "2. 安装 BBRv3 内核（最新 BBR，需换核+重启，Debian/Ubuntu）"
+    info "3. 查看当前网络状态"
+    info "0. 返回"
+    local c
+    read -p "请输入对应数字 (0-3): " c
+    case "$c" in
+        1) enable_bbr ;;
+        2) install_bbrv3 ;;
+        3)
+            info "内核: $(uname -r)"
+            info "拥塞控制: $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)（可用: $(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null)）"
+            info "默认队列: $(sysctl -n net.core.default_qdisc 2>/dev/null)"
+            local dev; dev=$(ip route show default 2>/dev/null | awk '/default/{print $5; exit}')
+            [ -n "$dev" ] && info "出口网卡 $dev 队列: $(tc qdisc show dev "$dev" 2>/dev/null | head -1)"
+            info "UDP 缓冲上限: rmem_max=$(sysctl -n net.core.rmem_max 2>/dev/null) wmem_max=$(sysctl -n net.core.wmem_max 2>/dev/null)"
+            ;;
+        *) info "已取消" ;;
+    esac
 }
 
 modify_singbox() {
@@ -1776,7 +1912,7 @@ if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && [ -
     info "2. 修改配置"
     info "3. 显示客户端配置"
     info "4. sing-box基础操作"
-    info "5. 一键开启bbr"
+    info "5. 网络调优+BBR/BBRv3（UDP缓冲/TCP加速）"
     info "6. 流媒体解锁"
     info "7. hysteria2端口跳跃"
     info "8. 本机添加任意门中转规则（本机做中转机）"
@@ -1788,10 +1924,11 @@ if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && [ -
     info "10. 落地机ss解锁（本机做解锁机）"
     info "11. 重新生成安卓/iOS短链（旧链接失效）"
     info "12. 设置客户端带宽（HY2 测速慢先调这个）"
+    info "13. 服务器带宽测速（查瓶颈）"
     echo ""
     hint "========================="
     echo ""
-    read -p "请输入对应数字 (0-12): " choice
+    read -p "请输入对应数字 (0-13): " choice
 
     case $choice in
       1)
@@ -1811,7 +1948,7 @@ if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && [ -
           exit 0
           ;;
       5)
-          enable_bbr
+          net_tuning_menu
           mianyang
           exit 0
           ;;
@@ -1833,6 +1970,10 @@ if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && [ -
           ;;
       10) 
           process_ssko
+          exit 0
+          ;;
+      13)
+          server_speedtest
           exit 0
           ;;
       12)
@@ -1899,7 +2040,7 @@ cat > /root/sbox/sbconfig_server.json << EOF
 {
   "log": {
     "disabled": false,
-    "level": "info",
+    "level": "warn",
     "timestamp": true
   },
   "dns": {
@@ -1953,6 +2094,8 @@ User=root
 WorkingDirectory=/root/sbox
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+Environment=GOMEMLIMIT=384MiB
+Environment=GOGC=50
 ExecStart=/root/sbox/sing-box run -c /root/sbox/sbconfig_server.json
 ExecReload=/bin/kill -HUP \$MAINPID
 Restart=on-failure
@@ -1969,6 +2112,7 @@ if /root/sbox/sing-box check -c /root/sbox/sbconfig_server.json; then
     systemctl start sing-box
     systemctl restart sing-box
     install_shortcut
+    enable_bbr
     show_client_configuration
     warning "输入mianyang,即可打开菜单"
 else
