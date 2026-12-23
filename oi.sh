@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/ba
 # Hysteria2 一键脚本（适配 sing-box 最新正式版，2026-12-23 核对：正式版 v1.14.10 / 测试版 v1.15.0-beta.4）
 # 安装/更新时自动取 GitHub 最新正式版（可选测试版），API 失败时回退到下面写死的已知正式版，不会卡死。
 # 旧配置（1.12 及以前）会在更新/重载时自动迁移到 1.13/1.14 格式，迁移前备份为 sbconfig_server.json.bak-pre114。
@@ -567,10 +567,10 @@ EOF
 # 应填 min(家里宽带, VPS 带宽) 的实际值。
 set_client_bandwidth() {
     local cur_up cur_down new_down new_up
-    cur_up=$(grep '^HY_UP_MBPS=' /root/sbox/config 2>/dev/null | cut -d'=' -f2); cur_up=${cur_up:-100}
-    cur_down=$(grep '^HY_DOWN_MBPS=' /root/sbox/config 2>/dev/null | cut -d'=' -f2); cur_down=${cur_down:-100}
-    info "当前客户端带宽: 下行 ${cur_down} Mbps / 上行 ${cur_up} Mbps"
-    info "填 min(家里宽带, VPS 带宽) 的实际值。想跑满测速可填实际值的 120% 冲刺，"
+    cur_up=$(grep '^HY_UP_MBPS=' /root/sbox/config 2>/dev/null | cut -d'=' -f2); cur_up=${cur_up:-0}
+    cur_down=$(grep '^HY_DOWN_MBPS=' /root/sbox/config 2>/dev/null | cut -d'=' -f2); cur_down=${cur_down:-0}
+    info "当前客户端带宽: 下行 ${cur_down} Mbps / 上行 ${cur_up} Mbps（0 = 不限速，BBR 自适应）"
+    info "填 0 = 不限速（默认，BBR 自适应）；填数字 = Brutal 按声明带宽发包。"
     info "但长期虚报太多会丢包卡顿；日常用填实际值。先用菜单 13 测服务器真实带宽。"
     read -p "下行 Mbps (回车保持 ${cur_down}): " new_down
     read -p "上行 Mbps (回车保持 ${cur_up}): " new_up
@@ -633,8 +633,8 @@ show_client_configuration() {
   local hy_up_mbps hy_down_mbps
   hy_up_mbps=$(grep '^HY_UP_MBPS=' /root/sbox/config 2>/dev/null | cut -d'=' -f2)
   hy_down_mbps=$(grep '^HY_DOWN_MBPS=' /root/sbox/config 2>/dev/null | cut -d'=' -f2)
-  case "$hy_up_mbps" in ''|*[!0-9]*) hy_up_mbps=100 ;; esac
-  case "$hy_down_mbps" in ''|*[!0-9]*) hy_down_mbps=100 ;; esac
+  case "$hy_up_mbps" in ''|*[!0-9]*) hy_up_mbps=0 ;; esac
+  case "$hy_down_mbps" in ''|*[!0-9]*) hy_down_mbps=0 ;; esac
   if [ "$ishopping" = "TRUE" ]; then
       hopping_range=$(iptables -t nat -L -n -v 2>/dev/null | grep "udp" | grep -oP 'dpts:\K\d+:\d+' | head -1)
       [ -z "$hopping_range" ] && hopping_range=$(ip6tables -t nat -L -n -v 2>/dev/null | grep "udp" | grep -oP 'dpts:\K\d+:\d+' | head -1)
@@ -649,10 +649,18 @@ show_client_configuration() {
   local enc_password enc_sni
   enc_password=$(jq -rn --arg v "$hy_password" '$v|@uri')
   enc_sni=$(jq -rn --arg v "$hy_server_name" '$v|@uri')
+  local bw_params="" clash_bw_lines="" json_bw_lines=""
+  if [ "$hy_up_mbps" -gt 0 ] && [ "$hy_down_mbps" -gt 0 ]; then
+      bw_params="&upmbps=${hy_up_mbps}&downmbps=${hy_down_mbps}"
+      clash_bw_lines="    up: \"$hy_up_mbps Mbps\"
+    down: \"$hy_down_mbps Mbps\""
+      json_bw_lines="      \"up_mbps\": $hy_up_mbps,
+      \"down_mbps\": $hy_down_mbps,"
+  fi
   if [ -n "$formatted_range" ]; then
-      hy2_link="hysteria2://$enc_password@$(url_host "$server_ip"):$hy_port?insecure=1&sni=$enc_sni&mport=${hy_port},${formatted_range}&upmbps=${hy_up_mbps}&downmbps=${hy_down_mbps}#SING-BOX-HYSTERIA2"
+      hy2_link="hysteria2://$enc_password@$(url_host "$server_ip"):$hy_port?insecure=1&sni=$enc_sni&mport=${hy_port},${formatted_range}${bw_params}#SING-BOX-HYSTERIA2"
   else
-      hy2_link="hysteria2://$enc_password@$(url_host "$server_ip"):$hy_port?insecure=1&sni=$enc_sni&upmbps=${hy_up_mbps}&downmbps=${hy_down_mbps}#SING-BOX-HYSTERIA2"
+      hy2_link="hysteria2://$enc_password@$(url_host "$server_ip"):$hy_port?insecure=1&sni=$enc_sni${bw_params}#SING-BOX-HYSTERIA2"
   fi
 
   mkdir -p "$client_dir" "$SHARE_DIR"
@@ -700,8 +708,7 @@ proxies:
 $clash_hopping_line
     password: "$hy_password"
     sni: $hy_server_name
-    up: "$hy_up_mbps Mbps"
-    down: "$hy_down_mbps Mbps"
+$clash_bw_lines
     skip-cert-verify: true
     alpn:
       - h3
@@ -785,8 +792,7 @@ cat > "$client_dir/windows-sing-box.json" << EOF
       "tag": "sing-box-hysteria2",
       "server": "$server_ip",
       "server_port": $hy_port,
-      "up_mbps": $hy_up_mbps,
-      "down_mbps": $hy_down_mbps,
+$json_bw_lines
       "password": "$hy_password",
       "tls": {
         "enabled": true,
@@ -2075,8 +2081,8 @@ SERVER_IP='$server_ip'
 # Hysteria2
 HY_SERVER_NAME='$hy_server_name'
 HY_HOPPING=FALSE
-HY_UP_MBPS=100
-HY_DOWN_MBPS=100
+HY_UP_MBPS=0
+HY_DOWN_MBPS=0
 # Warp
 WARP_ENABLE=FALSE
 # 1 2 3 4
