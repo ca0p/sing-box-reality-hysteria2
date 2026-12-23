@@ -1,4 +1,4 @@
-#!/bin/bb
+#!/bin/bash
 # Hysteria2 一键脚本（适配 sing-box 最新正式版，2026-12-23 核对：正式版 v1.14.10 / 测试版 v1.15.0-beta.4）
 # 安装/更新时自动取 GitHub 最新正式版（可选测试版），API 失败时回退到下面写死的已知正式版，不会卡死。
 # 旧配置（1.12 及以前）会在更新/重载时自动迁移到 1.13/1.14 格式，迁移前备份为 sbconfig_server.json.bak-pre114。
@@ -100,7 +100,7 @@ install_pkgs() {
 # sing-box 最新版适配（1.14+）
 SINGBOX_FALLBACK_TAG="v1.14.10"
 SINGBOX_FALLBACK_PRERELEASE_TAG="v1.15.0-beta.4"
-SCRIPT_URL="https://github.com/ca0p/sing-box-reality-hysteria2/raw/main/new.sh"
+SCRIPT_URL="https://github.com/ca0p/sing-box-reality-hysteria2/raw/main/oi.sh"
 SBOX_DIR="/root/sbox"
 SBOX_CONFIG="/root/sbox/sbconfig_server.json"
 
@@ -282,7 +282,7 @@ restart_singbox_with_rollback() {
 install_shortcut() {
   cat > /root/sbox/mianyang.sh << EOF
 #!/usr/bin/env bash
-bash <(curl -fsSL https://github.com/ca0p/sing-box-reality-hysteria2/raw/main/new.sh) \$1
+bash <(curl -fsSL https://github.com/ca0p/sing-box-reality-hysteria2/raw/main/oi.sh) \$1
 EOF
   chmod +x /root/sbox/mianyang.sh
   ln -sf /root/sbox/mianyang.sh /usr/bin/mianyang
@@ -534,6 +534,10 @@ EOF
                 SFA_LINK="http://$(url_host "$server_ip"):$port/$token/a.json"
                 SFA_IMPORT_LINK="sing-box://import-remote-profile?url=$(jq -rn --arg v "$SFA_LINK" '$v|@uri')#HY2"
                 IOS_LINK="http://$(url_host "$server_ip"):$port/$token/i.json"
+                WIN_LINK="http://$(url_host "$server_ip"):$port/$token/w.json"
+                ACLASH_LINK="http://$(url_host "$server_ip"):$port/$token/a.yaml"
+                ICLASH_LINK="http://$(url_host "$server_ip"):$port/$token/i.yaml"
+                WCLASH_LINK="http://$(url_host "$server_ip"):$port/$token/w.yaml"
                 IOS_IMPORT_LINK="sing-box://import-remote-profile?url=$(jq -rn --arg v "$IOS_LINK" '$v|@uri')#HY2"
                 printf '%s\n' "$SFA_LINK" > "$SHARE_DIR/sfa.txt"
                 printf '%s\n' "$SFA_IMPORT_LINK" > "$SHARE_DIR/sfa-import.txt"
@@ -876,16 +880,43 @@ EOF
       echo ""
       info "导入方法: 打开 SFA/SFI → Profiles → 右上角 + → Type 选 Remote → URL 粘贴对应链接 → Create"
       # 安卓/iOS 共用一个二维码，内容是一键导入链接（纯 http 短链扫码会被 SFA 判无效，短链只用于手动粘贴）；-l L 让格子更稀。
-      info "安卓 / iOS 共用二维码（SFA / SFI 都扫这一个）:"
-      command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$SFA_IMPORT_LINK"
+      info "安卓 sing-box (SFA) 二维码（iOS SFI 也扫这一个）:"
+      if command -v qrencode >/dev/null 2>&1; then
+          qrencode -l L -m 2 -t ANSIUTF8 "$SFA_IMPORT_LINK"
+      else
+          warning "未安装 qrencode，二维码无法显示，请先安装: apt install -y qrencode"
+      fi
       info "一键导入链接（点开用，不用扫码）: $SFA_IMPORT_LINK"
       echo ""
       info "图片二维码（推荐，扫不准终端码就用这个）:"
       info "安卓/iOS共用: 在电脑浏览器打开 $SFA_QR_LINK 放大后用 SFA/SFI 扫"
+      echo ""
+      info "全部配置二维码（按需扫）:"
+      info "iOS SFI 专用二维码:"
+      command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$IOS_IMPORT_LINK"
+      info "Windows sing-box 配置二维码（$WIN_LINK）:"
+      command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$WIN_LINK"
+      info "安卓 Clash 配置二维码（$ACLASH_LINK）:"
+      command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$ACLASH_LINK"
+      info "iOS Clash/Stash 配置二维码（$ICLASH_LINK）:"
+      command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$ICLASH_LINK"
+      info "Windows Clash 配置二维码（$WCLASH_LINK）:"
+      command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$WCLASH_LINK"
       warning "注意: 云服务器安全组/防火墙要放行 TCP $(cat "$SHARE_PORT_FILE") 端口，否则手机拉不到配置。"
       warning "这条链接等于节点凭证，不要外发；泄露后运行 mianyang 选 11 重新生成，旧链接立即失效。"
   else
-      warning "短链服务没起来，改用本地文件导入: 把 $client_dir/android-sing-box.json 传到手机，SFA → Profiles → + → Type 选 Local → 导入该文件。"
+      warning "短链服务没起来（原因看上面），二维码照常显示，服务恢复后即可扫码导入。"
+      local fb_token fb_port fb_link fb_import
+      fb_token=$(cat "$SHARE_TOKEN_FILE" 2>/dev/null); fb_port=$(cat "$SHARE_PORT_FILE" 2>/dev/null)
+      if [ -n "$fb_token" ] && [ -n "$fb_port" ]; then
+          fb_link="http://$(url_host "$server_ip"):$fb_port/$fb_token/a.json"
+          fb_import="sing-box://import-remote-profile?url=$(jq -rn --arg v "$fb_link" '$v|@uri')#HY2"
+          info "安卓 sing-box (SFA) 二维码（iOS SFI 也扫这一个）:"
+          command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$fb_import"
+          info "安卓短链: $fb_link"
+      fi
+      warning "也可改用本地文件导入: 把 $client_dir/android-sing-box.json 传到手机，SFA → Profiles → + → Type 选 Local → 导入该文件。"
+      warning "排查短链服务: systemctl status sing-box-share --no-pager; journalctl -u sing-box-share -n 20 --no-pager"
   fi
   echo ""; echo ""
   show_notice "② 通用节点短链（NekoBox / v2rayNG 扫这个码，SFA/SFI 不要扫）"
@@ -937,7 +968,7 @@ enable_bbr() {
     local mem_kb buf=33554432 rmem_def=1048576
     mem_kb=$(awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null)
     if [ -n "$mem_kb" ] && [ "$mem_kb" -lt 1048576 ]; then
-        buf=8388608; rmem_def=262144   # 1G 以下小内存：8MB 上限够 quic-go 用，不挤占内存
+        buf=16777216; rmem_def=262144   # 512M-1G 小内存：16MB 上限（2026 共识档位，覆盖 200Mbps/500ms BDP，不预分配不挤内存）
     elif [ -n "$mem_kb" ] && [ "$mem_kb" -lt 2097152 ]; then
         buf=16777216
     fi
@@ -954,20 +985,27 @@ net.core.wmem_default = $rmem_def
 net.ipv4.udp_rmem_min = 8192
 net.ipv4.udp_wmem_min = 8192
 net.core.netdev_max_backlog = 16384
-net.core.somaxconn = 4096
+net.core.somaxconn = 8192
+net.ipv4.tcp_max_syn_backlog = 8192
+net.ipv4.tcp_syncookies = 1
+net.ipv4.tcp_window_scaling = 1
 # TCP 缓冲自动调优范围（亚太长链路常用值，参考 byJoey/Actions-bbr-v3）
-net.ipv4.tcp_rmem = 4096 131072 $buf
-net.ipv4.tcp_wmem = 4096 16384 12582912
+net.ipv4.tcp_rmem = 4096 87380 $buf
+net.ipv4.tcp_wmem = 4096 65536 $buf
 net.ipv4.tcp_limit_output_bytes = 4194304
 # TCP Fast Open 在部分国内运营商路径会被丢 SYN+data 包反而加延迟，明确关闭
 net.ipv4.tcp_fastopen = 0
 net.ipv4.tcp_mtu_probing = 1
 net.ipv4.tcp_slow_start_after_idle = 0
-net.ipv4.tcp_notsent_lowat = 16384
+net.ipv4.tcp_notsent_lowat = 131072
 net.ipv4.tcp_fin_timeout = 15
 net.ipv4.tcp_tw_reuse = 1
 net.ipv4.ip_local_port_range = 1024 65535
+net.ipv4.tcp_keepalive_time = 600
+net.ipv4.tcp_keepalive_intvl = 30
+net.ipv4.tcp_keepalive_probes = 5
 fs.file-max = 1048576
+vm.swappiness = 10
 EOF
     if sysctl -p "$conf" >/dev/null 2>&1; then
         info "调优已生效并持久化到 $conf（重启不丢）"
@@ -1911,7 +1949,8 @@ echo ""
 echo ""
 install_pkgs
 # Check if reality.json, sing-box, and sing-box.service already exist
-if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && [ -f "/root/sbox/mianyang.sh" ] && [ -f "/usr/bin/mianyang" ] && [ -f "/root/sbox/sing-box" ] && [ -f "/etc/systemd/system/sing-box.service" ]; then
+if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && [ -f "/root/sbox/mianyang.sh" ] && [ -f "/root/sbox/sing-box" ] && [ -f "/etc/systemd/system/sing-box.service" ]; then
+    install_shortcut
     echo ""
     warning "sing-box Hysteria2 已安装"
     show_status
@@ -2125,7 +2164,7 @@ if /root/sbox/sing-box check -c /root/sbox/sbconfig_server.json; then
     install_shortcut
     enable_bbr
     show_client_configuration
-    warning "输入mianyang,即可打开菜单"
+    warning "输入mianyang,即可打开面板"
 else
     error "配置文件检查失败，启动失败!"
 fi
