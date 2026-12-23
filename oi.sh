@@ -386,7 +386,7 @@ print_share() {
     echo
     echo "$link"
     echo
-    command -v qrencode >/dev/null 2>&1 && [ -n "$link" ] && qrencode -t ANSIUTF8 "$link"
+    command -v qrencode >/dev/null 2>&1 && [ -n "$link" ] && qrencode -m 2 -t ANSIUTF8 "$link"
 }
 
 
@@ -865,19 +865,18 @@ EOF
       echo "$IOS_LINK"
       echo ""
       info "导入方法: 打开 SFA/SFI → Profiles → 右上角 + → Type 选 Remote → URL 粘贴对应链接 → Create"
-      info "安卓一键导入链接（SFA 扫码）:"
-      echo "$SFA_IMPORT_LINK"
-      command -v qrencode >/dev/null 2>&1 && qrencode -t ANSIUTF8 "$SFA_IMPORT_LINK"
-      info "iOS 一键导入链接（SFI 扫码）:"
-      echo "$IOS_IMPORT_LINK"
-      command -v qrencode >/dev/null 2>&1 && qrencode -t ANSIUTF8 "$IOS_IMPORT_LINK"
+      info "安卓二维码（SFA 扫这个；内容是上面的 a.json 短链）:"
+      command -v qrencode >/dev/null 2>&1 && qrencode -m 2 -t ANSIUTF8 "$SFA_LINK"
+      info "iOS 二维码（SFI 扫这个；内容是上面的 i.json 短链）:"
+      command -v qrencode >/dev/null 2>&1 && qrencode -m 2 -t ANSIUTF8 "$IOS_LINK"
+      info "一键导入链接（点开用，不用扫码）: $SFA_IMPORT_LINK"
       warning "注意: 云服务器安全组/防火墙要放行 TCP $(cat "$SHARE_PORT_FILE") 端口，否则手机拉不到配置。"
       warning "这条链接等于节点凭证，不要外发；泄露后运行 mianyang 选 11 重新生成，旧链接立即失效。"
   else
       warning "短链服务没起来，改用本地文件导入: 把 $client_dir/android-sing-box.json 传到手机，SFA → Profiles → + → Type 选 Local → 导入该文件。"
   fi
   echo ""; echo ""
-  show_notice "② 通用节点短链（NekoBox / v2rayNG 用，SFA 不支持这条）"
+  show_notice "② 通用节点短链（NekoBox / v2rayNG 扫这个码，SFA/SFI 不要扫）"
   print_share hy2
   info "Base64 订阅串（v2rayN / NekoBox / Shadowrocket，同样不要贴进 SFA）:"
   cat /root/sbox/subscription-base64.txt
