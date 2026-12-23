@@ -544,7 +544,7 @@ EOF
                 SFA_QR_LINK="http://$(url_host "$server_ip"):$port/$token/qr.png"
                 IOS_QR_LINK="http://$(url_host "$server_ip"):$port/$token/iqr.png"
                 if command -v qrencode >/dev/null 2>&1; then
-                    qrencode -l M -m 4 -s 16 -o "$client_dir/sfa-qr.png" "$SFA_LINK" 2>/dev/null
+                    qrencode -l M -m 4 -s 16 -o "$client_dir/sfa-qr.png" "$SFA_IMPORT_LINK" 2>/dev/null
                     qrencode -l M -m 4 -s 16 -o "$client_dir/ios-qr.png" "$IOS_LINK" 2>/dev/null
                     chmod 600 "$client_dir/sfa-qr.png" "$client_dir/ios-qr.png" 2>/dev/null || true
                 fi
@@ -875,9 +875,9 @@ EOF
       echo "$IOS_LINK"
       echo ""
       info "导入方法: 打开 SFA/SFI → Profiles → 右上角 + → Type 选 Remote → URL 粘贴对应链接 → Create"
-      # 二维码内容用纯 http 短链（实测 SFA 可扫，一键导入链接版反而无效）；-l L 让格子更稀、更好扫。
+      # 安卓/iOS 共用一个二维码，内容是一键导入链接（纯 http 短链扫码会被 SFA 判无效，短链只用于手动粘贴）；-l L 让格子更稀。
       info "安卓 / iOS 共用二维码（SFA / SFI 都扫这一个）:"
-      command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$SFA_LINK"
+      command -v qrencode >/dev/null 2>&1 && qrencode -l L -m 2 -t ANSIUTF8 "$SFA_IMPORT_LINK"
       info "一键导入链接（点开用，不用扫码）: $SFA_IMPORT_LINK"
       echo ""
       info "图片二维码（推荐，扫不准终端码就用这个）:"
