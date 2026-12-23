@@ -191,6 +191,8 @@ migrate_server_config() {
                         .override_address = $doko_address | .override_port = $doko_port
                     elif .outbound then del(.override_address, .override_port)
                     else . end)))
+        | .outbounds |= map(if .tag == "direct" and (.domain_resolver | not)
+                            then .domain_resolver = {server: "local-dns"} else . end)
         | .route.final = (if ((.route.final // "direct") | startswith("warp-")) then "wireguard-out"
                           else (.route.final // "direct") end)
         | if ((.route.rule_set // []) | length) > 0 then
@@ -421,7 +423,10 @@ FILES = {
     "android.json": ("android-sing-box.json", "application/json"),
     "w.json": ("windows-sing-box.json", "application/json"),
     "windows.json": ("windows-sing-box.json", "application/json"),
+    "i.json": ("ios-sing-box.json", "application/json"),
+    "ios.json": ("ios-sing-box.json", "application/json"),
     "a.yaml": ("android-clash.yaml", "text/yaml"),
+    "i.yaml": ("ios-clash.yaml", "text/yaml"),
     "w.yaml": ("windows-clash.yaml", "text/yaml"),
 }
 
@@ -526,9 +531,13 @@ EOF
             if curl -fsS --max-time 3 "http://127.0.0.1:$port/$token/a.json" -o /dev/null 2>/dev/null; then
                 SFA_LINK="http://$(url_host "$server_ip"):$port/$token/a.json"
                 SFA_IMPORT_LINK="sing-box://import-remote-profile?url=$(jq -rn --arg v "$SFA_LINK" '$v|@uri')#HY2"
+                IOS_LINK="http://$(url_host "$server_ip"):$port/$token/i.json"
+                IOS_IMPORT_LINK="sing-box://import-remote-profile?url=$(jq -rn --arg v "$IOS_LINK" '$v|@uri')#HY2"
                 printf '%s\n' "$SFA_LINK" > "$SHARE_DIR/sfa.txt"
                 printf '%s\n' "$SFA_IMPORT_LINK" > "$SHARE_DIR/sfa-import.txt"
-                chmod 600 "$SHARE_DIR/sfa.txt" "$SHARE_DIR/sfa-import.txt" 2>/dev/null || true
+                printf '%s\n' "$IOS_LINK" > "$SHARE_DIR/ios.txt"
+                printf '%s\n' "$IOS_IMPORT_LINK" > "$SHARE_DIR/ios-import.txt"
+                chmod 600 "$SHARE_DIR/sfa.txt" "$SHARE_DIR/sfa-import.txt" "$SHARE_DIR/ios.txt" "$SHARE_DIR/ios-import.txt" 2>/dev/null || true
                 return 0
             fi
             sleep 1
@@ -538,6 +547,33 @@ EOF
     done
     warning "安卓短链服务启动失败（本机自检不通过）"
     return 1
+}
+
+# HY2 的 Brutal 拥塞控制按客户端声明的带宽发包：写太高丢包重传反而慢，写太低直接封顶。
+# 应填 min(家里宽带, VPS 带宽) 的实际值。
+set_client_bandwidth() {
+    local cur_up cur_down new_down new_up
+    cur_up=$(grep '^HY_UP_MBPS=' /root/sbox/config 2>/dev/null | cut -d'=' -f2); cur_up=${cur_up:-100}
+    cur_down=$(grep '^HY_DOWN_MBPS=' /root/sbox/config 2>/dev/null | cut -d'=' -f2); cur_down=${cur_down:-100}
+    info "当前客户端带宽: 下行 ${cur_down} Mbps / 上行 ${cur_up} Mbps"
+    info "填 min(家里宽带, VPS 带宽) 的实际值，不要虚报；不确定先填小一点测速对比。"
+    read -p "下行 Mbps (回车保持 ${cur_down}): " new_down
+    read -p "上行 Mbps (回车保持 ${cur_up}): " new_up
+    new_down=${new_down:-$cur_down}; new_up=${new_up:-$cur_up}
+    case "$new_down" in ''|*[!0-9]*) error "下行必须是数字" ;; esac
+    case "$new_up" in ''|*[!0-9]*) error "上行必须是数字" ;; esac
+    if grep -q '^HY_UP_MBPS=' /root/sbox/config; then
+        sed -i "s/^HY_UP_MBPS=.*/HY_UP_MBPS=$new_up/" /root/sbox/config
+    else
+        echo "HY_UP_MBPS=$new_up" >> /root/sbox/config
+    fi
+    if grep -q '^HY_DOWN_MBPS=' /root/sbox/config; then
+        sed -i "s/^HY_DOWN_MBPS=.*/HY_DOWN_MBPS=$new_down/" /root/sbox/config
+    else
+        echo "HY_DOWN_MBPS=$new_down" >> /root/sbox/config
+    fi
+    info "已设置下行 ${new_down} / 上行 ${new_up} Mbps，重新生成客户端配置（SFA 里刷新一下远程配置）:"
+    show_client_configuration
 }
 
 rotate_share_token() {
@@ -559,6 +595,11 @@ show_client_configuration() {
   hy_server_name=$(grep -o "HY_SERVER_NAME='[^']*'" /root/sbox/config | awk -F"'" '{print $2}')
   hy_password=$(jq -r '.inbounds[] | select(.tag == "hy2-in") | .users[0].password' /root/sbox/sbconfig_server.json)
   ishopping=$(grep '^HY_HOPPING=' /root/sbox/config | cut -d'=' -f2)
+  local hy_up_mbps hy_down_mbps
+  hy_up_mbps=$(grep '^HY_UP_MBPS=' /root/sbox/config 2>/dev/null | cut -d'=' -f2)
+  hy_down_mbps=$(grep '^HY_DOWN_MBPS=' /root/sbox/config 2>/dev/null | cut -d'=' -f2)
+  case "$hy_up_mbps" in ''|*[!0-9]*) hy_up_mbps=100 ;; esac
+  case "$hy_down_mbps" in ''|*[!0-9]*) hy_down_mbps=100 ;; esac
   if [ "$ishopping" = "TRUE" ]; then
       hopping_range=$(iptables -t nat -L -n -v 2>/dev/null | grep "udp" | grep -oP 'dpts:\K\d+:\d+' | head -1)
       [ -z "$hopping_range" ] && hopping_range=$(ip6tables -t nat -L -n -v 2>/dev/null | grep "udp" | grep -oP 'dpts:\K\d+:\d+' | head -1)
@@ -574,9 +615,9 @@ show_client_configuration() {
   enc_password=$(jq -rn --arg v "$hy_password" '$v|@uri')
   enc_sni=$(jq -rn --arg v "$hy_server_name" '$v|@uri')
   if [ -n "$formatted_range" ]; then
-      hy2_link="hysteria2://$enc_password@$(url_host "$server_ip"):$hy_port?insecure=1&sni=$enc_sni&mport=${hy_port},${formatted_range}#SING-BOX-HYSTERIA2"
+      hy2_link="hysteria2://$enc_password@$(url_host "$server_ip"):$hy_port?insecure=1&sni=$enc_sni&mport=${hy_port},${formatted_range}&upmbps=${hy_up_mbps}&downmbps=${hy_down_mbps}#SING-BOX-HYSTERIA2"
   else
-      hy2_link="hysteria2://$enc_password@$(url_host "$server_ip"):$hy_port?insecure=1&sni=$enc_sni#SING-BOX-HYSTERIA2"
+      hy2_link="hysteria2://$enc_password@$(url_host "$server_ip"):$hy_port?insecure=1&sni=$enc_sni&upmbps=${hy_up_mbps}&downmbps=${hy_down_mbps}#SING-BOX-HYSTERIA2"
   fi
 
   mkdir -p "$client_dir" "$SHARE_DIR"
@@ -624,6 +665,8 @@ proxies:
 $clash_hopping_line
     password: "$hy_password"
     sni: $hy_server_name
+    up: "$hy_up_mbps Mbps"
+    down: "$hy_down_mbps Mbps"
     skip-cert-verify: true
     alpn:
       - h3
@@ -647,6 +690,7 @@ rules:
     - MATCH,节点选择
 EOF
   cp -f "$client_dir/windows-clash.yaml" "$client_dir/android-clash.yaml"
+  cp -f "$client_dir/windows-clash.yaml" "$client_dir/ios-clash.yaml"
   cp -f "$client_dir/windows-clash.yaml" /root/sbox/clash-meta.yaml
 
   # ---- sing-box 客户端配置（1.14 格式；Windows 版为基准，安卓版由 jq 派生）----
@@ -706,8 +750,8 @@ cat > "$client_dir/windows-sing-box.json" << EOF
       "tag": "sing-box-hysteria2",
       "server": "$server_ip",
       "server_port": $hy_port,
-      "up_mbps": 100,
-      "down_mbps": 100,
+      "up_mbps": $hy_up_mbps,
+      "down_mbps": $hy_down_mbps,
       "password": "$hy_password",
       "tls": {
         "enabled": true,
@@ -716,7 +760,7 @@ cat > "$client_dir/windows-sing-box.json" << EOF
         "alpn": ["h3"]
       }
     },
-    { "tag": "direct", "type": "direct" },
+    { "tag": "direct", "type": "direct", "domain_resolver": { "server": "localDns" } },
     {
       "tag": "auto",
       "type": "urltest",
@@ -773,10 +817,13 @@ EOF
   # 安卓版（SFA）：TUN mtu 1500、gvisor 栈、去掉 Windows 的 platform http_proxy
   jq '(.inbounds[] | select(.type=="tun")) |= (.mtu = 1500 | .stack = "gvisor" | del(.platform))' \
       "$client_dir/windows-sing-box.json" > "$client_dir/android-sing-box.json"
+  # iOS 版（SFI）：TUN mtu 1500、system 栈、去掉 Windows 的 platform http_proxy
+  jq '(.inbounds[] | select(.type=="tun")) |= (.mtu = 1500 | .stack = "system" | del(.platform))' \
+      "$client_dir/windows-sing-box.json" > "$client_dir/ios-sing-box.json"
   # 端口跳跃：sing-box 出站改 server_ports 范围（与 server_port 冲突，必须删掉后者）
   if [ -n "$hopping_range" ]; then
       local f
-      for f in "$client_dir/windows-sing-box.json" "$client_dir/android-sing-box.json"; do
+      for f in "$client_dir/windows-sing-box.json" "$client_dir/android-sing-box.json" "$client_dir/ios-sing-box.json"; do
           jq --arg range "$hopping_range" \
              '(.outbounds[] | select(.tag=="sing-box-hysteria2")) |= (del(.server_port) | .server_ports = [$range] | .hop_interval = "30s")' \
              "$f" > "$f.tmp" && mv "$f.tmp" "$f"
@@ -787,16 +834,22 @@ EOF
             /root/sbox/subscription.txt /root/sbox/subscription-base64.txt "$SHARE_DIR/hy2.txt" 2>/dev/null || true
 
   echo ""; echo ""
-  show_notice "① 安卓 sing-box (SFA) 专用短链"
+  show_notice "① 安卓 / iOS sing-box (SFA / SFI) 专用短链"
   echo ""
   if ensure_share_server "$server_ip" "$client_dir"; then
-      info "SFA 远程配置短链（复制这一行）:"
+      info "安卓 SFA 远程配置短链（复制这一行）:"
       echo "$SFA_LINK"
       echo ""
-      info "导入方法: 打开 SFA → Profiles → 右上角 + → Type 选 Remote → URL 粘贴上面链接 → Create"
-      info "或用 SFA 扫下面二维码（一键导入链接）:"
+      info "iOS SFI 远程配置短链（复制这一行）:"
+      echo "$IOS_LINK"
+      echo ""
+      info "导入方法: 打开 SFA/SFI → Profiles → 右上角 + → Type 选 Remote → URL 粘贴对应链接 → Create"
+      info "安卓一键导入链接（SFA 扫码）:"
       echo "$SFA_IMPORT_LINK"
       command -v qrencode >/dev/null 2>&1 && qrencode -t ANSIUTF8 "$SFA_IMPORT_LINK"
+      info "iOS 一键导入链接（SFI 扫码）:"
+      echo "$IOS_IMPORT_LINK"
+      command -v qrencode >/dev/null 2>&1 && qrencode -t ANSIUTF8 "$IOS_IMPORT_LINK"
       warning "注意: 云服务器安全组/防火墙要放行 TCP $(cat "$SHARE_PORT_FILE") 端口，否则手机拉不到配置。"
       warning "这条链接等于节点凭证，不要外发；泄露后运行 mianyang 选 11 重新生成，旧链接立即失效。"
   else
@@ -810,11 +863,11 @@ EOF
   echo ""
   info "客户端通用参数: 服务器 $server_ip  端口 $hy_port  SNI $hy_server_name  跳过证书验证 True${formatted_range:+  端口跳跃 $formatted_range}"
   echo ""; echo ""
-  show_notice "③ Windows / 安卓配置文件（已生成，可复制命令下载）"
+  show_notice "③ Windows / 安卓 / iOS 配置文件（已生成，可复制命令下载）"
   echo ""
   if [ -x /root/sbox/sing-box ]; then
       local f
-      for f in windows-sing-box.json android-sing-box.json; do
+      for f in windows-sing-box.json android-sing-box.json ios-sing-box.json; do
           if /root/sbox/sing-box check -c "$client_dir/$f" >/dev/null 2>&1; then
               info "$f 已用本机 sing-box $(/root/sbox/sing-box version 2>/dev/null | awk '/version/{print $NF}') 检查通过"
           else
@@ -830,6 +883,10 @@ EOF
   info "安卓（SFA 导入 JSON；NekoBox 贴链接/扫码；Clash Meta for Android / FlClash 导入 YAML）:"
   echo "scp root@$(url_host "$server_ip"):$client_dir/android-sing-box.json ."
   echo "scp root@$(url_host "$server_ip"):$client_dir/android-clash.yaml ."
+  echo ""
+  info "iOS（SFI 导入 JSON；Stash 等 Clash 系导入 YAML）:"
+  echo "scp root@$(url_host "$server_ip"):$client_dir/ios-sing-box.json ."
+  echo "scp root@$(url_host "$server_ip"):$client_dir/ios-clash.yaml ."
   echo ""
   info "全部文件在 VPS: $client_dir/（另有旧路径 /root/sbox/clash-meta.yaml、/root/sbox/sing-box-client.json）"
 }
@@ -1375,6 +1432,8 @@ enable_warp(){
                 "reserved": $reserved
               }]
             }])
+          | .outbounds |= map(if .tag == "direct" and (.domain_resolver | not)
+                              then .domain_resolver = {server: "local-dns"} else . end)
           | .outbounds = (((.outbounds // []) | map(select(.tag != "warp-IPv4-out" and .tag != "warp-IPv6-out" and .tag != "warp-IPv6-prefer-out" and .tag != "warp-IPv4-prefer-out" and .tag != "wireguard-out" and .tag != "doko" and .tag != "ss-out"))) + [
             { "type": "direct", "tag": "doko" },
             {
@@ -1727,11 +1786,12 @@ if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && [ -
     echo ""
     info "9.  落地机任意门解锁（本机做解锁机）"
     info "10. 落地机ss解锁（本机做解锁机）"
-    info "11. 重新生成安卓短链（旧链接失效）"
+    info "11. 重新生成安卓/iOS短链（旧链接失效）"
+    info "12. 设置客户端带宽（HY2 测速慢先调这个）"
     echo ""
     hint "========================="
     echo ""
-    read -p "请输入对应数字 (0-11): " choice
+    read -p "请输入对应数字 (0-12): " choice
 
     case $choice in
       1)
@@ -1773,6 +1833,10 @@ if [ -f "/root/sbox/sbconfig_server.json" ] && [ -f "/root/sbox/config" ] && [ -
           ;;
       10) 
           process_ssko
+          exit 0
+          ;;
+      12)
+          set_client_bandwidth
           exit 0
           ;;
       11)
@@ -1820,6 +1884,8 @@ SERVER_IP='$server_ip'
 # Hysteria2
 HY_SERVER_NAME='$hy_server_name'
 HY_HOPPING=FALSE
+HY_UP_MBPS=100
+HY_DOWN_MBPS=100
 # Warp
 WARP_ENABLE=FALSE
 # 1 2 3 4
@@ -1865,7 +1931,8 @@ cat > /root/sbox/sbconfig_server.json << EOF
     "outbounds": [
         {
             "type": "direct",
-            "tag": "direct"
+            "tag": "direct",
+            "domain_resolver": { "server": "local-dns" }
         }
     ],
   "route": {
